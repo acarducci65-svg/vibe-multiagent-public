@@ -257,6 +257,10 @@ export function raccogliTelemetria(radice = process.cwd(), customCoord = null) {
     return null;
   }
 
+function pulisciValoreMd(valore) {
+  return String(valore ?? "").replace(/[`*]/g, "").trim();
+}
+
   // 1. Milestone da CURRENT_SPRINT.md
   let milestone = { titolo: "Nessuna milestone attiva", stato: "Pianificata", completamento: 0, totale: 0 };
   const pathSprint = join(dirCoord, "CURRENT_SPRINT.md");
@@ -266,7 +270,7 @@ export function raccogliTelemetria(radice = process.cwd(), customCoord = null) {
       const mTitolo = txt.match(/^#\s+(.+)$/m);
       if (mTitolo) milestone.titolo = mTitolo[1].trim();
       const mStato = txt.match(/^[\s*-]*\**Stato[\*:]*\s*:?\s*([^\r\n]+)/im);
-      if (mStato) milestone.stato = mStato[1].replace(/\*\*/g, "").trim();
+      if (mStato) milestone.stato = pulisciValoreMd(mStato[1]);
     } catch {}
   }
 
@@ -295,7 +299,7 @@ export function raccogliTelemetria(radice = process.cwd(), customCoord = null) {
           const mPunto = raw.match(/##\s*Punto di ripresa\s+([\s\S]*?)(?=\n##|$)/i);
           const mVerifiche = raw.match(/##\s*Verifiche eseguite\s+([\s\S]*?)(?=\n##|$)/i);
 
-          const statoRaw = (mStato ? mStato[1].trim() : "PRONTO").replace(/\*\*/g, "").trim();
+          const statoRaw = pulisciValoreMd(mStato ? mStato[1] : "PRONTO");
           const mMatchStato = statoRaw.match(/^(PRONTO|IN CORSO|CONSEGNATO|IN VERIFICA|INTEGRATO|COMPLETATO|SOSPESO|CHIUSO)\b/i);
           let stato = mMatchStato ? mMatchStato[1].toUpperCase() : (statoRaw ? "SCONOSCIUTO" : "PRONTO");
           if (stato === "COMPLETATO") stato = "INTEGRATO";
@@ -307,9 +311,9 @@ export function raccogliTelemetria(radice = process.cwd(), customCoord = null) {
           if (stato === "INTEGRATO" || stato === "CHIUSO") completatiCount++;
           if (stato === "IN CORSO" || stato === "IN VERIFICA") inCorsoCount++;
 
-          const proprietario = (mProprietario ? mProprietario[1].trim() : "Non assegnato").replace(/\*\*/g, "").trim();
-          const revisore = (mRevisore ? mRevisore[1].trim() : "").replace(/\*\*/g, "").trim();
-          const integratore = (mIntegratore ? mIntegratore[1].trim() : "").replace(/\*\*/g, "").trim();
+          const proprietario = pulisciValoreMd(mProprietario ? mProprietario[1] : "Non assegnato");
+          const revisore = pulisciValoreMd(mRevisore ? mRevisore[1] : "");
+          const integratore = pulisciValoreMd(mIntegratore ? mIntegratore[1] : "");
 
           let fattiDesc = "";
           if (mFatti) fattiDesc = mFatti[1].trim().replace(/\*\*/g, "");

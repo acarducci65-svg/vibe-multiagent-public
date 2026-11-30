@@ -134,8 +134,8 @@ export function estraiComandoShell(e) {
 // Ricerca del task attivo e scrittura nel "Punto di ripresa"
 // ---------------------------------------------------------------------------
 
-/** Riconosce `Stato: IN CORSO` anche nelle forme Markdown `- **Stato:** IN CORSO`. */
-const REGEX_IN_CORSO = /^(?:[-*]\s+)?(?:\*\*)?Stato(?::\*\*|\*\*:|:)\s*IN CORSO\s*$/m;
+/** Riconosce `Stato: IN CORSO` anche nelle forme Markdown `- **Stato:** IN CORSO` o con backtick. */
+const REGEX_IN_CORSO = /^(?:[-*]\s+)?(?:\*\*)?Stato(?::\*\*|\*\*:|:)\s*`?IN CORSO`?\s*$/m;
 
 function trovaTaskAttivo(dirTasks) {
   const taskAttivoEnv = process.env.TASK_ATTIVO?.replace(/[^a-zA-Z0-9_-]/g, "");

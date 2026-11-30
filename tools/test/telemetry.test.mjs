@@ -300,6 +300,30 @@ try {
   }
 }
 
+// 6. Test backtick Markdown su Stato, Proprietario, Revisore e Integratore
+const testDir6 = mkdtempSync(join(tmpdir(), "vibe-telemetry-backticks-"));
+mkdirSync(join(testDir6, ".coord", "tasks"), { recursive: true });
+writeFileSync(join(testDir6, ".coord", "CURRENT_SPRINT.md"), "# Sprint Backticks\n- Stato: `IN CORSO`\n");
+writeFileSync(
+  join(testDir6, ".coord", "tasks", "T-070.md"),
+  "# T-070 — Test Backtick\n- Stato: `INTEGRATO`\n- Proprietario: `Codex CLI`\n- Revisore: `Claude Code CLI`\n- Integratore: `Antigravity (AGY)`\n"
+);
+writeFileSync(
+  join(testDir6, ".coord", "tasks", "T-096.md"),
+  "# T-096 — Test In Corso\n- **Stato:** `IN CORSO`\n- **Proprietario:** `Claude Code CLI`\n"
+);
+const resBt = raccogliTelemetria(testDir6);
+assert.equal(resBt.milestone.stato, "IN CORSO", "Milestone stato deve rimuovere i backtick");
+const t70 = resBt.tasks.find(t => t.id === "T-070");
+assert.equal(t70.stato, "INTEGRATO", "Stato con backtick non deve diventare SCONOSCIUTO");
+assert.equal(t70.proprietario, "Codex CLI", "Proprietario deve rimuovere i backtick");
+assert.equal(t70.revisore, "Claude Code CLI", "Revisore deve rimuovere i backtick");
+assert.equal(t70.integratore, "Antigravity (AGY)", "Integratore deve rimuovere i backtick");
+const t96 = resBt.tasks.find(t => t.id === "T-096");
+assert.equal(t96.stato, "IN CORSO", "Stato **Stato:** `IN CORSO` deve essere riconosciuto");
+assert.equal(t96.proprietario, "Claude Code CLI");
+rmSync(testDir6, { recursive: true, force: true });
+
 rmSync(testDir5, { recursive: true, force: true });
 
 rmSync(testDir3, { recursive: true, force: true });
