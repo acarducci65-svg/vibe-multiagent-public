@@ -41,16 +41,27 @@ Tre assi distinti. Confonderli è l'errore che questa sezione previene.
 | Asse | Domanda | Risposte possibili |
 |---|---|---|
 | **Sede** | dove gira la sessione | terminali separati · VS Code con Claude Extension · Antigravity IDE |
-| **Orchestrazione & Integrazione** | chi assegna, sorveglia, verifica e integra | Claude Code (Ambiente A/C) · Antigravity AGY (Ambiente B) |
+| **Orchestrazione & Integrazione** | chi assegna, sorveglia, verifica e integra | Claude Code (Ambiente A/C) · Antigravity AGY (Ambiente B) · OpenAI Codex CLI (Ambiente D o switch dinamico v3.1) |
 | **Esecuzione** | chi tocca i file di un task | Claude Code · Codex · esecutore AGY |
 
-### I tre ambienti
+### Gli ambienti
 
 | # | Ambiente | Sede | Orchestratore & Integratore | Agenti collaborativi |
 |---|----------|------|-----------------------------|----------------------|
 | **A** | VS Code + Claude Extension | VS Code | Claude Code (capocantiere / integratore) | Codex CLI, AGY CLI |
 | **B** | Antigravity IDE | Antigravity IDE | AGY (dispatcher / integratore) | Claude CLI, Codex CLI |
-| **C** | Terminali separati | Terminali indipendenti | Claude Code (capocantiere / integratore) | Codex CLI, AGY CLI |
+| **C** | Terminali separati (Claude) | Terminali indipendenti | Claude Code (capocantiere / integratore) | Codex CLI, AGY CLI |
+| **D** | Terminali separati (Codex) | Terminali indipendenti | Codex CLI (`--sandbox danger-full-access` + `codex-gate.mjs`) | Claude CLI, AGY CLI |
+
+### Switch dinamico dell'Orchestratore (v3.1)
+
+Tutti e tre gli agenti (`agy`, `claude`, `codex`) possono ricoprire il ruolo di Orchestratore & Integratore. Se l'orchestratore attivo raggiunge il limite di quota o di sessione, il Direttore può trasferire la regìa con un singolo comando:
+
+```bash
+node "{{DIR_SKILL}}/tools/switch-orchestrator.mjs" --to <agy|claude|codex> --coord "{{DIR_COORD}}" --reason "limite quota"
+```
+
+Il comando salva atomicamente `{{DIR_COORD}}/state/orchestrator.json` (mostrato anche nella Control Room), registra `ORCHESTRATOR_HANDOVER` in `{{DIR_COORD}}/DECISIONS.md`, aggiorna il banner in `{{DIR_COORD}}/DISPATCH.md`, assicura i guardrail nativi del nuovo orchestratore (`.codex/hooks.json` per Codex, `.claude/settings.local.json` per Claude) e stampa il prompt pronto per riprendere il cantiere. Per Codex come orchestratore è richiesto `codex --sandbox danger-full-access` (con `tools/codex-gate.mjs` attivo) affinché possa lanciare `claude`/`agy` via `runner.mjs`.
 
 ### Perché l'orchestratore può non essere Claude
 

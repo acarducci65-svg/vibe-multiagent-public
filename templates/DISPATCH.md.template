@@ -63,6 +63,8 @@ Il sistema ti notifica automaticamente al completamento di ogni task in backgrou
 
 **Resume nativo**: il runner registra la sessione di ogni esecutore in `{{DIR_COORD}}/state/sessions.json`. Per riprendere un task interrotto (quota, timeout, `PreCompact`) rilancia con `--resume`: il runner rifiuta il resume se provider, cwd o profilo non coincidono. Riprendere una sessione è preferibile a rilanciarla da zero (Regola Anti-Thrashing).
 
+**Switch dinamico dell'Orchestratore (v3.1)**: se l'orchestratore corrente esaurisce la quota, il Direttore può trasferire la regìa a qualunque altro agente (`agy`, `claude`, `codex`) con `node "{{DIR_SKILL}}/tools/switch-orchestrator.mjs" --to <agy|claude|codex> --coord "{{DIR_COORD}}" --reason "<motivo>"` (salva `{{DIR_COORD}}/state/orchestrator.json`, aggiorna `DECISIONS.md` e questo banner, e assicura i guardrail del nuovo orchestratore).
+
 Un task ha **un solo** proprietario. Non lanciare due esecutori sullo stesso insieme di file riservati, neanche in momenti diversi, finché il primo non ha consegnato. Se devono lavorare davvero in parallelo, servono worktree distinti: la sede è condivisa e il working tree è uno solo.
 
 ## Control Room Visiva & Telemetria Live (`{{DIR_COORD}}/dashboard.html`)

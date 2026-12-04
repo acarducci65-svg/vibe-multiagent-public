@@ -631,6 +631,7 @@ function pulisciValoreMd(valore) {
   const memoryGraph = estraiMemoryGraph(dirCoord, tasks);
   const registroSessioni = leggiJsonOpzionale(join(dirCoord, "state", "sessions.json"));
   const registroWorktree = leggiJsonOpzionale(join(dirCoord, "state", "worktrees.json"));
+  const registroOrchestratore = leggiJsonOpzionale(join(dirCoord, "state", "orchestrator.json"));
 
   const telemetry = {
     updatedAt: new Date().toISOString(),
@@ -648,6 +649,8 @@ function pulisciValoreMd(valore) {
     sessions: registroSessioni && typeof registroSessioni === "object" && !Array.isArray(registroSessioni)
       ? registroSessioni : {},
     worktrees: Array.isArray(registroWorktree?.worktrees) ? registroWorktree.worktrees : [],
+    orchestrator: registroOrchestratore && typeof registroOrchestratore === "object" && typeof registroOrchestratore.active === "string"
+      ? registroOrchestratore : null,
   };
 
   try {

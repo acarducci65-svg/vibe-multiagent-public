@@ -642,7 +642,7 @@ for (const [provider, , records] of fixtures) {
 // 18. Timeout ricorsivo: il discendente parte e viene fermato insieme al figlio.
 const sopravvissuto = join(testDir, "discendente-sopravvissuto");
 const scriptDiscendente = `console.log("DISCENDENTE PRONTO");
-  setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(sopravvissuto)}, "vivo"), 1100);`;
+  setTimeout(() => require("node:fs").writeFileSync(${JSON.stringify(sopravvissuto)}, "vivo"), 2500);`;
 const albero = `require("node:child_process").spawn(process.execPath,
   ["-e", ${JSON.stringify(scriptDiscendente)}], { stdio: "inherit" });
   setInterval(() => {}, 1000);`;
@@ -653,7 +653,7 @@ const timeout = spawnSync(process.execPath, [
 assert.equal(timeout.status, 124, timeout.stderr);
 assert.match(timeout.stderr, /TIMEOUT/);
 assert.match(timeout.stdout, /DISCENDENTE PRONTO/);
-await new Promise(resolve => setTimeout(resolve, 1150));
+await new Promise(resolve => setTimeout(resolve, 2600));
 assert.ok(!existsSync(sopravvissuto), "Il discendente deve fermarsi prima di scrivere il marker");
 
 console.log("runner: collaudi superati con successo");

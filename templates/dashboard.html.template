@@ -708,6 +708,7 @@
   <div class="v21-panel" id="mailbox"><p>Non letti: <strong id="mailUnread">0</strong></p><div id="mailMessages"></div></div>
   <div class="section-title">&#128260; Sessioni Resume &amp; Worktree attivi</div>
   <div class="v21-panel" id="sessionsWorktrees">
+    <p id="activeOrchestrator" style="margin:0 0 10px 0;font-size:.9rem;">Orchestratore attivo: <strong>Default (AGENTS.md)</strong></p>
     <div class="sw-grid">
       <div><h4>Sessioni resume (<span id="sessionsCount">0</span>)</h4><div id="sessionsList" class="sw-empty">Nessuna sessione registrata.</div></div>
       <div><h4>Worktree attivi (<span id="worktreesCount">0</span>)</h4><div id="worktreesList" class="sw-empty">Nessun worktree attivo.</div></div>
@@ -917,6 +918,17 @@
     // </vibe-helpers>
 
     function renderSessioniWorktree(data) {
+      const elOrch = document.getElementById('activeOrchestrator');
+      if (elOrch) {
+        const orch = data?.orchestrator;
+        if (orch && typeof orch === 'object' && orch.active) {
+          const nome = escapeHtml(orch.displayName || orch.active);
+          const motivo = orch.reason ? ` &middot; ${escapeHtml(orch.reason)}` : '';
+          elOrch.innerHTML = `Orchestratore attivo: <strong>${nome}</strong> (<code>${escapeHtml(orch.active)}</code>)${motivo}`;
+        } else {
+          elOrch.innerHTML = 'Orchestratore attivo: <strong>Default (AGENTS.md)</strong>';
+        }
+      }
       const sessioni = normalizzaSessioni(data?.sessions ?? data?.state?.sessions);
       const worktrees = normalizzaWorktrees(data?.worktrees ?? data?.state?.worktrees);
       document.getElementById('sessionsCount').textContent = sessioni.length;
