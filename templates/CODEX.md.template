@@ -19,7 +19,8 @@ Codex CLI opera principalmente per elaborazioni algoritmiche, backend, migrazion
      node tools/telemetry.mjs --coord "{{DIR_COORD}}"
      ```
    - Fermati: non eseguire `git commit` né integrare il codice direttamente (spetta all'Integratore).
-5. Richieste di peer-review o supporto:
+5. **Limite lunghezza comandi su Windows (`CreateProcessAsUserW` errore 206):** non scrivere mai più file lunghi o interi report/handover dentro un singolo comando `powershell -Command` (limite OS: 32.767 caratteri). Usa `apply_patch` oppure un comando breve separato per ogni singolo file (< 15 KB per chiamata).
+6. Richieste di peer-review o supporto:
    - Se necessiti di revisione da Claude Code:
      ```bash
      node tools/mail-router.mjs send --from codex --to claude --act request --task <ID_TASK> --subject "Richiesta review" --body "<dettagli>"
