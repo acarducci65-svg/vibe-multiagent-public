@@ -348,8 +348,18 @@ export function parseEvent(line) {
     case "result":
     case "error": {
       const metrics = metricheDaResult(event);
-      return [emit(event.is_error || event.type === "error" ? "error" : "done", {
-        detail: event.result ?? event.errors ?? event.message,
+      // v3.2.1: subtype "error_*" (es. error_during_execution, error_max_turns) è un errore anche senza is_error.
+      const isError = Boolean(event.is_error) || event.type === "error"
+        || (typeof event.subtype === "string" && /error/i.test(event.subtype));
+      // v3.2.1: result "" non deve nascondere errors/message (il vecchio `??` si fermava alla stringa vuota).
+      const significativo = (v) => v !== undefined && v !== null && v !== ""
+        && !(Array.isArray(v) && v.length === 0);
+      const detail = [event.result, event.errors, event.message].find(significativo)
+        ?? event.result ?? event.errors ?? event.message;
+      const empty = !isError && event.result === "" && !significativo(event.errors);
+      return [emit(isError ? "error" : "done", {
+        detail,
+        ...(empty ? { empty: true } : {}),
         ...(metrics ? { metrics } : {}),
       })];
     }

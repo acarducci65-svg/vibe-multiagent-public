@@ -383,6 +383,42 @@ test("parseEvent: result con total_cost_usd, usage, duration_ms, num_turns, mode
   strictEqual(claude.metricheDaResult({ type: "assistant", total_cost_usd: 1 }), null);
 });
 
+test("parseEvent v3.2.1: subtype error_* senza is_error è un errore", () => {
+  for (const subtype of ["error_during_execution", "error_max_turns"]) {
+    const [ev] = claude.parseEvent(JSON.stringify({ type: "result", subtype, result: "interrotto" }));
+    strictEqual(ev.type, "error", subtype);
+    strictEqual(ev.detail, "interrotto");
+    strictEqual(ev.empty, undefined);
+  }
+  const [ev] = claude.parseEvent(JSON.stringify({ type: "result", subtype: "error_during_execution", is_error: false }));
+  strictEqual(ev.type, "error");
+  strictEqual(claude.parseEvent(JSON.stringify({ type: "result", subtype: "success", result: "ok" }))[0].type, "done");
+});
+
+test("parseEvent v3.2.1: result vuoto non nasconde errors/message", () => {
+  const [ev] = claude.parseEvent(JSON.stringify({ type: "result", subtype: "error_during_execution", result: "", errors: ["boom"] }));
+  strictEqual(ev.type, "error");
+  deepStrictEqual(ev.detail, ["boom"]);
+  strictEqual(ev.empty, undefined);
+  const [m] = claude.parseEvent(JSON.stringify({ type: "result", result: "", errors: [], message: "msg" }));
+  strictEqual(m.detail, "msg");
+  const [done] = claude.parseEvent(JSON.stringify({ type: "result", subtype: "success", result: "", errors: ["boom"] }));
+  strictEqual(done.type, "done");
+  deepStrictEqual(done.detail, ["boom"]);
+  strictEqual(done.empty, undefined, "con errors presenti non è un esito vuoto");
+});
+
+test("parseEvent v3.2.1: result vuoto senza errors marca empty: true", () => {
+  deepStrictEqual(claude.parseEvent(JSON.stringify({ type: "result", subtype: "success", result: "" })), [
+    { provider: "claude", type: "done", detail: "", empty: true },
+  ]);
+  deepStrictEqual(claude.parseEvent(JSON.stringify({ type: "result", result: "" })), [
+    { provider: "claude", type: "done", detail: "", empty: true },
+  ]);
+  // errore con result vuoto: nessun flag empty
+  strictEqual(claude.parseEvent(JSON.stringify({ type: "result", is_error: true, result: "" }))[0].empty, undefined);
+});
+
 test("parseEvent: eventi system hook_started/hook_progress/hook_response", () => {
   const base = { type: "system", hook_id: "h1", hook_name: "PreToolUse:Bash", hook_event: "PreToolUse", session_id: "s" };
   deepStrictEqual(claude.parseEvent(JSON.stringify({ ...base, subtype: "hook_started" })), [

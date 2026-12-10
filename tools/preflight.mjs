@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, rmdirSync, statSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 
@@ -10,6 +10,7 @@ const PLUGIN_CLAUDE = fileURLToPath(new URL("./claude-mod/", import.meta.url));
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
 const NUMERICO = /^\d+$/;
 const MS_GIORNO = 24 * 60 * 60 * 1000;
+const METODI_AUTH_CLAUDE = new Set(["claude.ai", "oauth_token", "api_key", "api_key_helper", "third_party"]);
 
 function analizzaSemver(versione) {
   const match = SEMVER.exec(versione);
@@ -52,7 +53,7 @@ function presenteSuWindows(nome, env) {
     statSync(join(dir.replace(/^"|"$/g, ""), nome + suffisso), { throwIfNoEntry: false })?.isFile()));
 }
 
-function comandoCli(nome, args, env, cwd) {
+function comandoCli(nome, args, env, cwd, soloStdout = false) {
   const opzioni = { encoding: "utf8", env, cwd, timeout: 3000, windowsHide: true };
   const windows = process.platform === "win32";
   // CMD può usare lo stesso exit code per un comando assente e per uno fallito.
@@ -61,8 +62,9 @@ function comandoCli(nome, args, env, cwd) {
   const avvia = stdio => windows
     ? spawnSync([nome, ...args].join(" "), { ...opzioni, stdio, shell: true })
     : spawnSync(nome, args, { ...opzioni, stdio });
-  let esito = avvia(["ignore", "pipe", "pipe"]);
-  let output = [esito.stdout, esito.stderr].join("\n");
+  const stderr = soloStdout ? "ignore" : "pipe";
+  let esito = avvia(["ignore", "pipe", stderr]);
+  let output = soloStdout ? esito.stdout : [esito.stdout, esito.stderr].join("\n");
   if (windows && esito.error?.code === "EPERM") {
     // In ambienti Windows limitati un handle di file può sostituire le pipe.
     const dir = mkdtempSync(join(tmpdir(), "vibe-preflight-cli-"));
@@ -70,7 +72,7 @@ function comandoCli(nome, args, env, cwd) {
     try {
       const fd = openSync(file, "wx");
       try {
-        esito = avvia(["ignore", fd, fd]);
+        esito = avvia(["ignore", fd, soloStdout ? "ignore" : fd]);
       } finally {
         closeSync(fd);
       }
@@ -112,21 +114,28 @@ function dataScadenza(valore) {
   return typeof valore === "string" ? Date.parse(valore) : NaN;
 }
 
-function scadenzaNelFile(file) {
+function verificaAuthClaude(avvia, radice) {
+  const nonVerificabile = { stato: "WARN", messaggio: "Stato di autenticazione non verificabile" };
   try {
-    const dati = JSON.parse(readFileSync(file, "utf8"));
-    return [dati, dati?.claudeAiOauth].flatMap(sezione => [
-      sezione?.credential_expires_at, sezione?.loginExpiresAt,
-    ]).map(dataScadenza).find(Number.isFinite);
+    const esito = avvia("claude", ["auth", "status"], radice, true);
+    if (esito?.status !== 0) return nonVerificabile;
+    const { authMethod, loginExpiresAt } = JSON.parse(esito.output);
+    if (!METODI_AUTH_CLAUDE.has(authMethod)) return nonVerificabile;
+    const data = dataScadenza(loginExpiresAt);
+    return {
+      stato: "OK",
+      messaggio: `Sessione attiva (${authMethod})`,
+      authMethod,
+      loginExpiresAt: Number.isFinite(data) ? new Date(data).toISOString() : null,
+    };
   } catch {
-    return undefined;
+    return nonVerificabile;
   }
 }
 
-function verificaCredenziali(env, file, now) {
-  const daEnv = [env.credential_expires_at, env.loginExpiresAt, env.CLAUDE_CREDENTIAL_EXPIRES_AT]
+function verificaCredenziali(env, loginExpiresAt, now) {
+  const data = [env.credential_expires_at, env.loginExpiresAt, env.CLAUDE_CREDENTIAL_EXPIRES_AT, loginExpiresAt]
     .map(dataScadenza).find(Number.isFinite);
-  const data = daEnv ?? scadenzaNelFile(file);
   if (data === undefined) return null;
   const giorniRimanenti = Math.ceil((data - now) / MS_GIORNO);
   const stato = data - now <= 10 * MS_GIORNO ? "WARN" : "OK";
@@ -209,12 +218,14 @@ export function eseguiPreflight({
   radice = process.cwd(),
   env = process.env,
   now = Date.now(),
-  credentialFile = env.CLAUDE_CREDENTIAL_FILE ?? join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ".credentials.json"),
   leggiVersione = nome => versioneDaCli(nome, env),
-  avviaControllo = (nome, args, cwd) => comandoCli(nome, args, env, cwd),
+  avviaControllo = (nome, args, cwd, soloStdout) => comandoCli(nome, args, env, cwd, soloStdout),
 } = {}) {
   const cli = Object.entries(VERSIONI_MINIME).map(([nome, minima]) => verificaCli(nome, minima, leggiVersione));
   const [claude, codex, agy] = cli;
+  const authClaude = env.VIBE_SKIP_CLAUDE_CLI !== "1" && claude.stato !== "MISSING"
+    ? verificaAuthClaude(avviaControllo, radice)
+    : null;
   const authAgy = agy.versione && confrontaSemver(agy.versione, "1.5.28") >= 0
     ? verificaComando(avviaControllo, "agy", ["login", "--status"], radice, {
         ok: "Sessione attiva", fallito: "Sessione non attiva",
@@ -228,8 +239,8 @@ export function eseguiPreflight({
       })
     : null;
   return {
-    cli, authAgy, pluginClaude, capacitaCodex: inventarioCodex(codex.versione),
-    credenzialiClaude: verificaCredenziali(env, credentialFile, now),
+    cli, authClaude, authAgy, pluginClaude, capacitaCodex: inventarioCodex(codex.versione),
+    credenzialiClaude: verificaCredenziali(env, authClaude?.loginExpiresAt, now),
     workspace: controllaWorkspace(radice, env),
   };
 }
@@ -248,7 +259,7 @@ export function eseguiCliPreflight(args, opzioni) {
     const { stato, messaggio, scadenza } = report.credenzialiClaude;
     righe.push(`Credenziali Claude ${stato} — ${messaggio} (${scadenza})`);
   }
-  for (const [nome, esito] of [["Auth AGY", report.authAgy], ["Plugin Claude", report.pluginClaude]]) {
+  for (const [nome, esito] of [["Auth Claude", report.authClaude], ["Auth AGY", report.authAgy], ["Plugin Claude", report.pluginClaude]]) {
     if (esito) righe.push(`${nome} ${esito.stato} — ${esito.messaggio}`);
   }
   if (report.capacitaCodex) {

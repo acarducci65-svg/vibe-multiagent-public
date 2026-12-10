@@ -14,11 +14,9 @@ assert.throws(() => confrontaSemver("1.5.16-01", "1.5.16"), /semver/i);
 
 const radice = mkdtempSync(join(tmpdir(), "vibe-preflight-"));
 try {
-  const credentialFile = join(radice, "credenziali.json");
   const options = {
     radice,
-    env: { ELECTRON_RUN_AS_NODE: "1" },
-    credentialFile,
+    env: { ELECTRON_RUN_AS_NODE: "1", VIBE_SKIP_CLAUDE_CLI: "1" },
     now: Date.parse("2026-11-01T12:00:00Z"),
     leggiVersione: cli => ({ claude: "2.1.318 (Claude Code)", codex: "codex-cli 0.170.9", agy: null })[cli],
     avviaControllo: () => ({ status: 0 }),
@@ -29,6 +27,7 @@ try {
     ["claude", "OK"], ["codex", "WARN"], ["agy", "MISSING"],
   ]);
   assert.equal(iniziale.credenzialiClaude, null);
+  assert.equal(iniziale.authClaude, null);
   assert.equal(iniziale.cli.find(({ nome }) => nome === "agy").minima, "1.5.24");
   assert.equal(iniziale.authAgy, null);
   assert.equal(iniziale.capacitaCodex, null);
@@ -38,17 +37,29 @@ try {
   assert.match(iniziale.workspace.agents.messaggio, /\.agent\//);
   assert.equal(iniziale.workspace.electron.stato, "WARN");
 
-  writeFileSync(credentialFile, JSON.stringify({ claudeAiOauth: { loginExpiresAt: "2026-11-11T12:00:00Z" } }));
   writeFileSync(join(radice, ".gitattributes"), "* text=auto\n");
   mkdirSync(join(radice, ".coord"));
   mkdirSync(join(radice, ".agents"));
   rmSync(join(radice, ".agent"), { recursive: true });
-  const aggiornate = { ...options, env: {}, leggiVersione: () => "v9.10.0" };
+  const aggiornate = {
+    ...options,
+    env: { CLAUDE_CONFIG_DIR: radice },
+    leggiVersione: () => "v9.10.0",
+    avviaControllo: (nome, args) => nome === "claude" && args.join(" ") === "auth status"
+      ? { status: 0, output: JSON.stringify({
+          authMethod: "claude.ai", loginExpiresAt: "2026-11-11T12:00:00Z", token: "dato-da-escludere",
+        }) }
+      : { status: 0 },
+  };
   const report = eseguiPreflight(aggiornate);
   assert.ok(report.cli.every(({ stato }) => stato === "OK"));
   assert.ok(Object.values(report.workspace).every(({ stato }) => stato === "OK"));
   assert.equal(report.credenzialiClaude.stato, "WARN");
   assert.equal(report.credenzialiClaude.scadenza, "2026-11-11T12:00:00.000Z");
+  assert.equal(report.authClaude.stato, "OK");
+  assert.equal(report.authClaude.authMethod, "claude.ai");
+  assert.match(eseguiCliPreflight([], aggiornate), /Auth Claude OK/);
+  assert.doesNotMatch(eseguiCliPreflight(["--json"], aggiornate), /dato-da-escludere/);
   assert.deepEqual(JSON.parse(eseguiCliPreflight(["--json"], aggiornate)), report);
   assert.match(eseguiCliPreflight([], aggiornate), /claude.*OK/i);
   assert.match(eseguiCliPreflight([], aggiornate), /credentials|credenziali/i);
@@ -56,8 +67,28 @@ try {
   const daEnv = { ...aggiornate, env: { credential_expires_at: "2026-11-12T12:00:00Z" } };
   assert.equal(eseguiPreflight(daEnv).credenzialiClaude.stato, "OK");
   assert.equal(eseguiPreflight({ ...aggiornate, env: { loginExpiresAt: "2026-10-01" } }).credenzialiClaude.stato, "WARN");
-  writeFileSync(credentialFile, "{corrotto");
-  assert.equal(eseguiPreflight(aggiornate).credenzialiClaude, null);
+  writeFileSync(join(radice, ".credentials.json"), '{"loginExpiresAt":"2026-12-01"}');
+  for (const esito of [
+    { status: 1, output: "ENOENT .credentials.json dato-da-escludere" },
+    { status: 0, output: "{corrotto" },
+    null,
+    Object.assign(new Error("ENOENT .credentials.json"), { code: "ENOENT" }),
+  ]) {
+    const nonVerificabile = {
+      ...aggiornate,
+      avviaControllo: (_, args) => {
+        if (args.join(" ") !== "auth status") return { status: 0 };
+        if (esito instanceof Error) throw esito;
+        return esito;
+      },
+    };
+    const json = eseguiCliPreflight(["--json"], nonVerificabile);
+    const fallito = JSON.parse(json);
+    assert.equal(fallito.authClaude.stato, "WARN");
+    assert.match(fallito.authClaude.messaggio, /non verificabile/);
+    assert.equal(fallito.credenzialiClaude, null);
+    assert.doesNotMatch(json, /dato-da-escludere|\.credentials\.json/);
+  }
 
   const chiamate = [];
   const versioni = { claude: "2.1.318", codex: "0.171.0", agy: "1.5.28-rc.1" };

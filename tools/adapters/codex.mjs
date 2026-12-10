@@ -42,18 +42,21 @@ export function assicuraGuardrailCodex(cwd, gateScript = DEFAULT_GATE_SCRIPT) {
     throw new Error(`Configurazione PreToolUse non valida in hooks.json: ${path}`);
   }
   const gateCmd = `node "${script.replace(/\\/g, "/")}"`;
-  const gateValido = h => h?.type === "command" && h.command === gateCmd && h.timeout === 10;
+  const gateValido = h => h?.type === "command" && h.command === gateCmd;
   // La regola precedente era globale. Il payload del gate richiede un comando shell.
   for (const entry of preList) {
     if (entry.matcher === "*" && entry.hooks.length === 1 && gateValido(entry.hooks[0])) {
       entry.matcher = "Bash";
+    }
+    for (const hook of entry.hooks.filter(gateValido)) {
+      hook.onFailure = "block";
     }
   }
   const giaPresente = preList.some(entry => entry.matcher === "Bash" && entry.hooks.some(gateValido));
   if (!giaPresente) {
     preList.push({
       matcher: "Bash",
-      hooks: [{ type: "command", command: gateCmd, timeout: 10 }],
+      hooks: [{ type: "command", command: gateCmd, timeout: 10, onFailure: "block" }],
     });
   }
   config.hooks = { ...hooks, PreToolUse: preList };

@@ -166,6 +166,7 @@ try {
   assert.equal(parsed.hooks.Stop.length, 1, "Hook esistenti preservati");
   assert.equal(parsed.hooks.PreToolUse.length, 1, "Hook PreToolUse aggiunto");
   assert.match(parsed.hooks.PreToolUse[0].hooks[0].command, /codex-gate\.mjs/);
+  assert.equal(parsed.hooks.PreToolUse[0].hooks[0].onFailure, "block");
 
   // Idempotenza: una seconda chiamata non duplica la voce
   assicuraGuardrailCodex(dir, gateScript);
@@ -173,9 +174,18 @@ try {
   assert.equal(parsed2.hooks.PreToolUse.length, 1, "Nessuna duplicazione su chiamate ripetute");
   assert.equal(parsed2.hooks.PreToolUse[0].matcher, "Bash");
   parsed2.hooks.PreToolUse[0].matcher = "*";
+  delete parsed2.hooks.PreToolUse[0].hooks[0].onFailure;
   writeFileSync(hooksPath, JSON.stringify(parsed2));
   assicuraGuardrailCodex(dir, gateScript);
   assert.deepEqual(JSON.parse(readFileSync(hooksPath, "utf8")), parsed);
+  const gate = parsed2.hooks.PreToolUse[0].hooks[0];
+  gate.timeout = 20;
+  gate.onFailure = "continue";
+  writeFileSync(hooksPath, JSON.stringify(parsed2));
+  assicuraGuardrailCodex(dir, gateScript);
+  assert.deepEqual(JSON.parse(readFileSync(hooksPath, "utf8")).hooks.PreToolUse, [
+    { matcher: "Bash", hooks: [{ ...gate, onFailure: "block" }] },
+  ]);
   const estraneo = { matcher: "*", hooks: [{ type: "command", command: 'node "altrove/codex-gate.mjs"' }] };
   parsed2.hooks.PreToolUse = [estraneo];
   writeFileSync(hooksPath, JSON.stringify(parsed2));
