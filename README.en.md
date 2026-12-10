@@ -23,7 +23,41 @@
 
 ---
 
-## 🚀 What's new in v3.0.0
+## 🚀 What's new in v3.2.0
+
+- **Claude Code**. Claude Mod v4 uses the native Mod API in Claude Code `2.1.337`. The runner applies the permission profile through `--permission-mode`, `--permission-prompts none`, `--allowedTools` and `--disallowedTools`, and loads the Mod with `--plugin-dir`. Telemetry aggregates costs and usage from `result` events in the JSONL logs.
+- **Antigravity (AGY)**. The runner sends the prompt over stdin with `-p --input-format text`. Hooks use `systemMessage` for the role reminder at `SessionStart` and for quota alerts at `PreInvocation`. The `Stop` hook checks the active task checkpoint and flags empty handovers. `mcp_config.json` registers the Control Room for AGY.
+- **Codex**. The runner adds `--skip-git-repo-check` outside Git repositories. The adapter supports read-only `codex exec review` and `--ephemeral` for new turns without a persistent session. The [OpenAI DOTS pilot](#openai-dots) imports proposals into the local Mailbox.
+- **Release compatibility**. Claude Code `2.1.337+` for Mod v4 and the new flags, Codex CLI `0.171.0+`, and AGY `1.5.24+` (`1.5.28+` for `agy login --status` in preflight). Preflight also provides `--json` output and checks the Mod with `claude plugin validate`.
+
+---
+
+## OpenAI DOTS
+
+Dot is an always-on cloud agent in ChatGPT. In the `vibe-multiagent` pilot, Dot acts as an asynchronous supervisor across authorized sources and prepares proposals for the local Orchestrator. [OpenAI introduction](https://openai.com/index/introducing-dots/)
+
+1. Given a JSON proposal with `schema_version: 1`, `proposal_id`, `project`, `objective`, `acceptance_criteria` and `expires_at` (an ISO timestamp with a time zone), run these commands from the skill directory:
+
+   ```text
+   node tools/mail-router.mjs import-dot --file <proposal.json> --project <expected-project> --to <orchestrator> --coord <coord-dir>
+   node tools/mail-router.mjs route --coord <coord-dir>
+   ```
+
+2. The router checks the project and expiration, rejects replays of the same ID in the Mailbox, and delivers a FIPA-lite message with the `propose` act and untrusted provenance (`trusted: false`). Keep the Mailbox archive to preserve deduplication.
+3. Before proceeding, the local Orchestrator checks the expiration again, evaluates the proposal, and decides whether to open a TASK v2. Dispatch and integration follow local governance. For a Codex session derived from an approved proposal, pass the runner `--thread-source vibe-dot`. The flag records provenance and the Orchestrator retains approval authority.
+
+### Use cases
+
+- **Overnight CI and PR triage**. For a web/API monorepo, Dot summarizes failed pull request checks and proposes a task to reproduce the first error in the morning.
+- **Changelog and dependency monitoring**. Dot flags a new library version and proposes a compatibility check with a list of tests to rerun.
+- **Escalation while away**. When an example pipeline fails repeatedly, Dot can alert the person responsible through an authorized channel and prepare a proposal for local follow-up.
+- **When to avoid Dot**. For an urgent release that requires access to credentials or restricted logs, work directly with the local Orchestrator and the release owner.
+
+**Pilot compatibility**. With `codex-cli 0.171.0`, use the local Mailbox import. Interactive `/dot` requires a later release that exposes the command. The pilot works independently of that command.
+
+---
+
+## Release history v3.0.0
 
 - **Multi-provider runner with explicit permissions**: `--agent claude|codex|agy` and `--profile read-only|workspace-write`. For Claude the runner writes a scoped allowlist to `.claude/settings.local.json`; `--dangerously-*` flags are gone from ordinary dispatches (bypass only via `--director-override` backed by a signed `DIRECTOR_OVERRIDE` entry in `DECISIONS.md`). Native commands: `claude -p --output-format stream-json --verbose`, `codex exec --json --sandbox <profile> -` (prompt via stdin), `agy -p --output-format stream-json`.
 - **Native cross-provider resume**: `--resume` picks up the session recorded in `.coord/state/sessions.json`, only when provider, cwd and profile match.
@@ -156,7 +190,7 @@ At the end of the interview, the agent presents a **formal summary document** co
 my-project/
 ├── AGENTS.md                 # Operating protocol and non-negotiable constraints
 ├── .agents/                  # (Environment B only - Antigravity IDE)
-│   ├── hooks.json            # PreToolUse, PostToolUse, and PreInvocation hook configuration
+│   ├── hooks.json            # SessionStart, PreToolUse, PostToolUse, PreInvocation, and Stop hooks
 │   └── rules/
 │       └── multiagent-coordinator.md # Permanent workspace rule for Dispatcher/Integrator
 └── .coord/                   # Project coordination directory
@@ -185,19 +219,18 @@ Critical rules and prohibitions are never left to stochastic model memory; they 
   - **Immediate Deny**: Blocks unapproved `git push`, `npm publish`, remote access commands (`ssh`, `scp`), destructive infrastructure commands (`docker compose down`, `rclone delete`), schema migrations, and permission skips (`--dangerously-skip-permissions`).
   - **Force Ask**: Prompts for mandatory human confirmation for modifications to sensitive files (`.env*`, `deploy/**`, `docker-compose*.yml`, CI/CD configs under `.github/`) and deletions outside the project workspace.
 - **`agy-checkpoint.mjs` (`PostToolUse`)**: On every file modification, automatically appends `- Facts: <date> — modified: <file> — last commit: <hash>` into the `Resume Checkpoint` of the active `IN CORSO` task.
-- **`agy-quota-banner.mjs` (`PreInvocation`)**: Injects an unyielding role reminder into **every single turn** (Dispatcher & Integrator) to prevent the agent from acting as a rogue solo coder on ad-hoc requests, alongside an Anthropic quota status gauge when relevant.
+- **`agy-quota-banner.mjs`**. Uses `systemMessage` for the role reminder at `SessionStart` and for quota alerts at `PreInvocation` when relevant.
+- **`Stop` hook**. Calls `agy-gate.mjs --event Stop` to request continuation when the active task lacks a checkpoint or an existing handover is empty.
 - **`.agents/rules/multiagent-coordinator.md` (Workspace Rule)**: Permanent hierarchical rule loaded into the Antigravity system prompt forbidding direct application code modifications without an approved task specification.
 
-### 2. For Claude Code (`tools/claude-mod/` — Claude Code v2.1.287+)
-With the introduction of in-process **Claude Mods** and native `AGENTS.md` support (v2.1.277+), Claude Code gains the exact same mechanical guardrail parity as Antigravity:
-- **`tool.call` Gate Interceptor**: Directly intercepts and blocks dangerous Bash commands in-process (`git push`, package publish, cloud deploys, remote SSH, unapproved deletions, or permission skips), allowing only approved commands or human overrides.
-- **Automatic Checkpointing on `Edit` & `Write`**: Upon editing or writing any source file, updates the active `IN CORSO` task's `## Punto di ripresa` section with timestamp and file path.
-- **`ui.render` Status Banner**: Injects an informative terminal status bar displaying the active Sprint and Task.
-- **Wrap-Up Allowance Support**: Seamlessly accommodates Claude Code's 5-hour limit wrap-up grace period by marking tasks as `PARZIALE` with full checkpoints instead of ungraceful interruptions.
+### 2. For Claude Code (`tools/claude-mod/` — Claude Code `2.1.337+`)
 
-To enable the Claude Mod in your Claude Code workspace:
+The runner loads Claude Mod v4 on each native dispatch with `--plugin-dir`. The Mod registers pre-execution gates for Bash, PowerShell, and skill shell commands, updates the checkpoint after successful changes, and displays the sprint and active task through `$.ui.status`.
+
+To start Claude with the Mod from the skill directory:
+
 ```bash
-claude mod add ./tools/claude-mod
+claude --plugin-dir ./tools/claude-mod
 ```
 
 ---
@@ -425,14 +458,14 @@ vibe-multiagent/
 │       ├── smoketest.ps1.template          # Fast PowerShell smoke test for Windows
 │       └── service-controller.bat.template # Background service lifecycle script
 └── tools/                        # Antigravity hooks, Claude Mod, runner, mailbox & validators
-    ├── claude-mod/               # In-process Claude Mod (Claude Code 2.1.318+)
+    ├── claude-mod/               # In-process Claude Mod v4 (Claude Code 2.1.337+)
     │   ├── .claude-plugin/plugin.json
     │   └── hooks/
     │       ├── hooks.json
     │       └── register.js       # tool.call interceptor, checkpointing & status bar
     ├── agy-gate.mjs              # PreToolUse guardrail with remote command & sensitive file block
     ├── agy-checkpoint.mjs        # PostToolUse on-disk fact checkpointing
-    ├── agy-quota-banner.mjs      # PreInvocation banner & unyielding role reminder
+    ├── agy-quota-banner.mjs      # SessionStart role reminder and PreInvocation quota alerts
     ├── quota-anthropic.mjs       # Claude quota sensor (opt-in VIBE_ANTHROPIC_QUOTA=1)
     ├── runner.mjs                # Multi-provider runner: profiles, resume, 4-level Circuit Breaker, worktrees
     ├── preflight.mjs             # CLI & workspace preflight (v3.0)

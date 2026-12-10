@@ -59,7 +59,41 @@ git clone https://github.com/acarducci65-svg/vibe-multiagent-public.git .agents/
 
 ---
 
-## 🚀 Novità v3.0.0
+## 🚀 Novità v3.2.0
+
+- **Claude Code**. Claude Mod v4 usa l'API Mod reale di Claude Code `2.1.337`. Il runner applica il profilo tramite `--permission-mode`, `--permission-prompts none`, `--allowedTools` e `--disallowedTools` e carica il Mod con `--plugin-dir`. La telemetria aggrega costi e consumo dagli eventi `result` dei log JSONL.
+- **Antigravity (AGY)**. Il runner invia il prompt via stdin con `-p --input-format text`. Gli hook usano `systemMessage` per il promemoria di ruolo in `SessionStart` e per gli avvisi di quota in `PreInvocation`. L'hook `Stop` verifica il punto di ripresa del task attivo e segnala eventuali handover vuoti. `mcp_config.json` registra la Control Room per AGY.
+- **Codex**. Il runner aggiunge `--skip-git-repo-check` fuori da Git. L'adapter supporta `codex exec review` in sola lettura e `--ephemeral` per nuovi turni senza sessione persistente. Il [pilot OpenAI DOTS](#openai-dots) importa proposte nella Mailbox locale.
+- **Compatibilità di release**. Claude Code `2.1.337+` per il Mod v4 e i nuovi flag, Codex CLI `0.171.0+`, AGY `1.5.24+` (`1.5.28+` per `agy login --status` nel preflight). Il preflight espone anche `--json` e verifica il Mod tramite `claude plugin validate`.
+
+---
+
+## OpenAI DOTS
+
+Dot è un agente *always-on* nel cloud di ChatGPT. Nel pilot di `vibe-multiagent` svolge il ruolo di supervisore asincrono sulle fonti autorizzate e prepara proposte per l'Orchestratore locale. [Presentazione di OpenAI](https://openai.com/index/introducing-dots/)
+
+1. Da una proposta JSON con `schema_version: 1`, `proposal_id`, `project`, `objective`, `acceptance_criteria` e `expires_at` (data ISO con fuso orario), esegui dalla cartella della skill:
+
+   ```text
+   node tools/mail-router.mjs import-dot --file <proposta.json> --project <progetto-atteso> --to <orchestratore> --coord <dir-coord>
+   node tools/mail-router.mjs route --coord <dir-coord>
+   ```
+
+2. Il router controlla il progetto e la scadenza, blocca il replay dello stesso ID nella Mailbox e consegna un messaggio FIPA-lite con atto `propose` e provenienza non attendibile (`trusted: false`). Conserva l'archivio della Mailbox per mantenere la deduplicazione.
+3. Prima di procedere, l'Orchestratore locale ricontrolla la scadenza, valuta la proposta e decide se aprire un TASK v2. Il dispatch e l'integrazione seguono la governance locale. Per una sessione Codex derivata da una proposta approvata, passa al runner `--thread-source vibe-dot`. Il flag serve alla tracciabilità e l'autorizzazione resta in capo all'Orchestratore.
+
+### Esempi d'uso
+
+- **Triage notturno di CI e PR**. Per un monorepo web/API, Dot riepiloga i job falliti sulle pull request e propone un task per riprodurre il primo errore al mattino.
+- **Monitoraggio di changelog e dipendenze**. Dot segnala una nuova versione di una libreria e propone una verifica di compatibilità con i test da rieseguire.
+- **Escalation fuori postazione**. Quando una pipeline di esempio fallisce ripetutamente, Dot può avvisare il responsabile tramite un canale autorizzato e preparare una proposta per la ripresa locale.
+- **Quando evitare Dot**. Per un rilascio urgente che richiede accesso a credenziali o log riservati, passa direttamente all'Orchestratore locale e al responsabile del rilascio.
+
+**Compatibilità del pilot**. Con `codex-cli 0.171.0` si usa l'import locale via Mailbox. Il comando interattivo `/dot` richiede una release successiva che lo esponga. Il pilot funziona indipendentemente da quel comando.
+
+---
+
+## Riepilogo storico v3.0.0
 
 - **Runner multi-provider con permessi espliciti**: `--agent claude|codex|agy` e `--profile read-only|workspace-write`. Per Claude il runner scrive un'allowlist scoped in `.claude/settings.local.json`; i flag `--dangerously-*` spariscono dai dispatch ordinari (bypass solo con `--director-override` e un `DIRECTOR_OVERRIDE` firmato in `DECISIONS.md`). Comandi nativi: `claude -p --output-format stream-json --verbose`, `codex exec --json --sandbox <profilo> -` (prompt via stdin), `agy -p --output-format stream-json`.
 - **Resume nativo cross-provider**: `--resume` riprende la sessione registrata in `.coord/state/sessions.json`, solo se provider, cwd e profilo coincidono.
@@ -205,7 +239,7 @@ Al termine dell'intervista, l'agente presenta un **documento di sintesi** conten
 mio-progetto/
 ├── AGENTS.md                 # Protocollo operativo e vincoli non negoziabili
 ├── .agents/                  # (Solo Ambiente B - Antigravity IDE)
-│   ├── hooks.json            # Configurazione hook PreToolUse, PostToolUse, PreInvocation
+│   ├── hooks.json            # Hook SessionStart, PreToolUse, PostToolUse, PreInvocation e Stop
 │   └── rules/
 │       └── multiagent-coordinator.md # Regola permanente di workspace per il Dispatcher/Integratore
 └── .coord/                   # Cartella di coordinamento del progetto
@@ -234,20 +268,18 @@ I divieti e le regole non sono mai affidati alla semplice "memoria" del modello,
   - **Deny immediato** per comandi di pubblicazione (`git push`, `npm publish`), comandi remoti non autorizzati (`ssh`, `scp`), comandi distruttivi (`docker compose down`, `rclone delete`), migrazioni database arbitrarie e bypass permessi (`--dangerously-skip-permissions`).
   - **Force Ask** (conferma umana obbligatoria) per modifiche a file infrastrutturali e sensibili (`.env*`, `deploy/**`, `docker-compose*.yml`, configurazioni CI/CD in `.github/`) e cancellazioni fuori perimetro.
 - **`agy-checkpoint.mjs` (`PostToolUse`)**: Ad ogni scrittura o modifica di file, scrive automaticamente la riga `- Fatti: <data> — modificati: <file> — ultimo commit: <hash>` nel `Punto di ripresa` del task `IN CORSO`.
-- **`agy-quota-banner.mjs` (`PreInvocation`)**: Inietta ad **ogni singolo turno** il promemoria di ruolo perentorio (Coordinatore/Dispatcher & Integratore) per impedire all'agente di agire da programmatore singolo "a mano libera" su nuove richieste/bug, oltre al semaforo di quota Anthropic quando rilevante.
+- **`agy-quota-banner.mjs`**. Usa `systemMessage` per il promemoria di ruolo in `SessionStart` e per gli avvisi di quota in `PreInvocation` quando pertinenti.
+- **Hook `Stop`**. Invoca `agy-gate.mjs --event Stop` per chiedere la continuazione quando manca il punto di ripresa del task attivo o un handover esistente è vuoto.
 - **`.agents/rules/multiagent-coordinator.md` (Workspace Rule)**: Regola gerarchica permanente caricata nel system prompt di Antigravity che vieta la modifica diretta del codice applicativo e impone la canalizzazione via task.
 
-### 2. Per Claude Code (`tools/claude-mod/` — Claude Code v2.1.287+)
-Con l'introduzione dei **Claude Mods** in-process e del supporto nativo per `AGENTS.md` (v2.1.277+), Claude Code ottiene la medesima parità meccanica di Antigravity:
-- **`tool.call` Gate Interceptor**: Blocca direttamente in-process l'esecuzione di comandi rischiosi su shell Bash (`git push`, publish, cloud deploy, comandi remoti o bypass permessi), permettendo solo comandi autorizzati o esplicitamente approvati dal Direttore.
-- **Automatic Checkpoint su `Edit` e `Write`**: All'atto della modifica di qualsiasi file applicativo o sorgente, aggiorna in tempo reale la sezione `## Punto di ripresa` nel task `IN CORSO` con timestamp e percorso del file.
-- **`ui.render` Status Banner**: Inietta un banner visuale nel terminale con lo Sprint corrente e il task attivo, ricordando a Claude il suo ruolo operativo.
-- **Supporto Wrap-Up Allowance**: Gestisce armoniosamente la riserva finale di quota (5-hour limit wrap-up) portando il task allo stato `PARZIALE` con salvataggio dello stato anziché interrompere bruscamente il codice.
+### 2. Per Claude Code (`tools/claude-mod/` — Claude Code `2.1.337+`)
 
-Per abilitare il Claude Mod nel tuo workspace Claude Code:
+Il runner carica Claude Mod v4 a ogni dispatch nativo con `--plugin-dir`. Il Mod registra i gate pre-esecuzione per Bash, PowerShell e i comandi shell delle skill, aggiorna il punto di ripresa dopo le modifiche riuscite e mostra Sprint e task attivo tramite `$.ui.status`.
+
+Per avviare Claude con il Mod dalla cartella della skill:
+
 ```bash
-# Aggiungi il mod locale al repository
-claude mod add ./tools/claude-mod
+claude --plugin-dir ./tools/claude-mod
 ```
 
 ---
@@ -452,14 +484,14 @@ vibe-multiagent/
 │       ├── smoketest.ps1.template          # Smoke test PowerShell rapido per Windows
 │       └── service-controller.bat.template # Controller batch per gestione processi background
 └── tools/                        # Script per hook Antigravity, Claude Mod, runner, mailbox & validatori
-    ├── claude-mod/               # In-process Claude Mod (Claude Code 2.1.318+)
+    ├── claude-mod/               # In-process Claude Mod v4 (Claude Code 2.1.337+)
     │   ├── .claude-plugin/plugin.json
     │   └── hooks/
     │       ├── hooks.json
     │       └── register.js       # tool.call interceptor, checkpointing & status bar
     ├── agy-gate.mjs              # Guardrail PreToolUse con blocco comandi remoti e file sensibili
     ├── agy-checkpoint.mjs        # Checkpoint PostToolUse dei fatti su disco
-    ├── agy-quota-banner.mjs      # Banner PreInvocation e promemoria di ruolo perentorio
+    ├── agy-quota-banner.mjs      # Promemoria SessionStart e avvisi quota PreInvocation
     ├── quota-anthropic.mjs       # Sensore quota Claude (opt-in VIBE_ANTHROPIC_QUOTA=1)
     ├── runner.mjs                # Runner multi-provider: profili, resume, Circuit Breaker a 4 livelli, worktree
     ├── preflight.mjs             # Preflight CLI e workspace (v3.0)

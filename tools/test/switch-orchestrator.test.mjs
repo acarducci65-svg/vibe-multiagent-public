@@ -2,11 +2,12 @@
 // Test offline deterministici per tools/switch-orchestrator.mjs (v3.1.0).
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { cambiaOrchestratore, leggiOrchestratore, normalizzaOrchestratore } from "../switch-orchestrator.mjs";
+import { buildCommand as buildAgyCommand } from "../adapters/agy.mjs";
 
 const __dirname = import.meta.dirname ?? dirname(fileURLToPath(import.meta.url));
 const cliScript = join(__dirname, "..", "switch-orchestrator.mjs");
@@ -82,8 +83,66 @@ try {
   const parsedAgy = JSON.parse(cliAgy.stdout);
   assert.equal(parsedAgy.orchestrator.active, "agy");
   assert.equal(parsedAgy.orchestrator.previous, "claude");
+  const agyHooksPath = join(dir, ".agents", "hooks.json");
+  assert.ok(existsSync(agyHooksPath), "Deve creare .agents/hooks.json");
+  assert.equal(realpathSync(parsedAgy.guardrailPath), realpathSync(agyHooksPath), "Switch a agy deve assicurare .agents/hooks.json");
+  const agyHooks = JSON.parse(readFileSync(agyHooksPath, "utf8"));
+  const proto = agyHooks["protocollo-multi-agente"];
+  assert.ok(proto, "Deve contenere la chiave protocollo-multi-agente");
+  assert.ok(proto.PreToolUse.some(e => e.matcher.includes("run_workflow") && e.matcher.includes("swarm") && e.hooks.some(h => h.command.includes("agy-gate.mjs"))));
+  assert.ok(proto.PostToolUse.some(e => e.hooks.some(h => h.command.includes("agy-checkpoint.mjs"))));
+  assert.ok(proto.SessionStart.some(h => h.command.includes("agy-quota-banner.mjs") && h.command.includes("SessionStart")));
+  assert.ok(proto.PreInvocation.some(h => h.command.includes("agy-quota-banner.mjs") && h.command.includes("PreInvocation")));
+
+  // 5. Merge sicuro e idempotenza di .agents/hooks.json: preserva hook utente senza duplicare
+  agyHooks["custom-user-hook"] = { PreInvocation: [{ type: "command", command: "echo custom" }] };
+  writeFileSync(agyHooksPath, JSON.stringify(agyHooks, null, 2) + "\n", "utf8");
+  const rAgy2 = cambiaOrchestratore({
+    cwd: dir,
+    to: "agy",
+    reason: "verifica idempotenza hooks AGY",
+    now: new Date("2026-12-10T10:00:00.000Z"),
+  });
+  assert.equal(rAgy2.guardrailPath, agyHooksPath);
+  const agyHooksAfter = JSON.parse(readFileSync(agyHooksPath, "utf8"));
+  assert.deepEqual(agyHooksAfter["custom-user-hook"], agyHooks["custom-user-hook"], "Hook utente preesistenti devono restare intatti");
+  assert.equal(agyHooksAfter["protocollo-multi-agente"].PreToolUse.length, 1, "PreToolUse non deve duplicarsi");
+  assert.equal(agyHooksAfter["protocollo-multi-agente"].PostToolUse.length, 1, "PostToolUse non deve duplicarsi");
+  assert.equal(agyHooksAfter["protocollo-multi-agente"].SessionStart.length, 1, "SessionStart non deve duplicarsi");
+  assert.equal(agyHooksAfter["protocollo-multi-agente"].PreInvocation.length, 1, "PreInvocation non deve duplicarsi");
 } finally {
   rmSync(dir, { recursive: true, force: true });
+}
+
+// 6. Verifica adapter AGY buildCommand (stdinText + flag P0 + retrocompatibilità)
+{
+  const compat = buildAgyCommand({ prompt: "a\nb", model: "m", resumeId: "s" });
+  assert.deepEqual(compat, {
+    exe: "agy",
+    args: ["-p", "a\nb", "--output-format", "stream-json", "-r", "s", "--model", "m"],
+  });
+
+  const nativeStdin = buildAgyCommand({
+    prompt: "Prompt lungo per stdin",
+    profile: "read-only",
+    resumeId: "conv-123",
+    nativeCli: true,
+    effort: "high",
+    printTimeout: "5m",
+    jsonSchema: "tools/schemas/handover-v2.schema.json",
+  });
+  assert.equal(nativeStdin.exe, "agy");
+  assert.equal(nativeStdin.stdinText, "Prompt lungo per stdin");
+  assert.ok(!nativeStdin.args.some(a => a.startsWith("--print=")), "In nativeCli con prompt non deve usare --print=");
+  assert.deepEqual(nativeStdin.args, [
+    "-p", "--input-format", "text", "--output-format", "stream-json",
+    "--effort", "high", "--print-timeout", "5m", "--json-schema", "tools/schemas/handover-v2.schema.json",
+    "--conversation", "conv-123", "--mode", "plan",
+  ]);
+
+  const nativeNoPrompt = buildAgyCommand({ profile: "workspace-write", nativeCli: true });
+  assert.equal("stdinText" in nativeNoPrompt, false);
+  assert.deepEqual(nativeNoPrompt.args, ["-p", "--output-format", "stream-json", "--mode", "accept-edits"]);
 }
 
 console.log("switch-orchestrator: tutti i collaudi superati con successo");

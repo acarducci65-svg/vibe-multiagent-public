@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-// PreInvocation: inietta ad ogni turno il promemoria del protocollo multi-agente e il semaforo di quota se pertinente.
+// Hook SessionStart / PreInvocation (AGY 2.0):
+// - SessionStart: inietta una sola volta il promemoria statico del protocollo multi-agente via systemMessage.
+// - PreInvocation: aggiorna la telemetria e inietta l'alert di quota Anthropic solo quando pertinente (formato systemMessage).
 import { execFileSync } from "node:child_process";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,11 +14,31 @@ const esci = (o) => { process.stdout.write(JSON.stringify(o)); process.exit(0); 
 
 let p;
 try { p = JSON.parse(grezzo); } catch { p = {}; }
+if (!p || typeof p !== "object" || Array.isArray(p)) p = {};
 
-const radice = (p.workspacePaths ?? [])[0] ?? process.cwd();
+const dirCoord = process.env.DIR_COORD || ".coord";
+const radice = (Array.isArray(p.workspacePaths) && p.workspacePaths[0]) || p.cwd || process.cwd();
 try {
-  raccogliTelemetria(radice, process.env.DIR_COORD || ".coord");
+  raccogliTelemetria(radice, dirCoord);
 } catch {}
+
+const idxEvent = process.argv.indexOf("--event");
+const cliEvent = idxEvent !== -1 ? (process.argv[idxEvent + 1] ?? "") : (process.argv.includes("--session-start") ? "SessionStart" : "");
+const hookEvent = String(cliEvent || p.hookEventName || "PreInvocation").trim();
+const isSessionStart = /^session[-_]?start$/i.test(hookEvent);
+
+if (isSessionStart) {
+  const promemoriaRuolo = `[PROTOCOLLO MULTI-AGENTE ATTIVO] Sei il Coordinatore/Dispatcher & Integratore. Per QUALSIASI nuova richiesta dell'utente (bugfix, nuove feature, refactor, manutenzione): NON implementare direttamente i file applicativi! Crea/aggiorna prima il task in ${dirCoord}/tasks/, aggiorna ${dirCoord}/CURRENT_SPRINT.md e instrada all'esecutore appropriato secondo AGENTS.md e ${dirCoord}/DISPATCH.md.`;
+  esci({
+    injectSteps: [
+      {
+        systemMessage: {
+          systemMessage: promemoriaRuolo,
+        },
+      },
+    ],
+  });
+}
 
 let q = { ok: false, source: "disabled" };
 const quotaOptIn = process.env.VIBE_ANTHROPIC_QUOTA === "1" || Boolean(process.env.VIBE_MOCK_QUOTA_PAYLOAD);
@@ -50,27 +72,33 @@ if (q?.resetsAt) {
 let messaggioQuota = "";
 if (q.ok && q.source !== "unknown") {
   if (seven >= 95) {
-    messaggioQuota = ` [QUOTA ANTHROPIC] ⚠️ STOP SETTIMANALE: Quota 7 giorni al 95%. La ripresa si pianifica a giorni, non a ore.`;
+    messaggioQuota = `[QUOTA ANTHROPIC] ⚠️ STOP SETTIMANALE: Quota 7 giorni al ${seven}%. La ripresa si pianifica a giorni, non a ore.`;
   } else if (five >= 95) {
-    messaggioQuota = ` [QUOTA ANTHROPIC] ⚠️ FERMATI: Quota 5 ore al 95%. Non assegnare nuovo lavoro a Claude Code. Fai scrivere l'handover.`;
+    messaggioQuota = `[QUOTA ANTHROPIC] ⚠️ FERMATI: Quota 5 ore al ${five}%. Non assegnare nuovo lavoro a Claude Code. Fai scrivere l'handover.`;
   } else if (seven >= 85) {
-    messaggioQuota = ` [QUOTA ANTHROPIC] ⚠️ Quota 7 giorni all'85%. Delega a Codex o esecutore AGY.`;
+    messaggioQuota = `[QUOTA ANTHROPIC] ⚠️ Quota 7 giorni al ${seven}%. Delega a Codex o esecutore AGY.`;
   } else if (five >= 85) {
-    messaggioQuota = ` [QUOTA ANTHROPIC] ⚠️ Quota 5 ore all'85%. Chiudi il blocco corrente, commit, sposta il resto su altro bucket.`;
+    messaggioQuota = `[QUOTA ANTHROPIC] ⚠️ Quota 5 ore al ${five}%. Chiudi il blocco corrente, commit, sposta il resto su altro bucket.`;
   } else if (seven >= 70 || five >= 70) {
-    messaggioQuota = ` [QUOTA ANTHROPIC] 5 ore: ${five}% · 7 giorni: ${seven}% · reset ${reset}.`;
+    messaggioQuota = `[QUOTA ANTHROPIC] 5 ore: ${five}% · 7 giorni: ${seven}% · reset ${reset}.`;
   }
 } else if (q.source === "unknown" && q.note && !q.note.includes("ENOENT")) {
-  messaggioQuota = ` [QUOTA ANTHROPIC] Stato quota non determinabile (fonte: ${q.source}). Procedi con cautela.`;
+  messaggioQuota = `[QUOTA ANTHROPIC] Stato quota non determinabile (fonte: ${q.source}). Procedi con cautela.`;
 }
 
-const dirCoord = process.env.DIR_COORD || ".coord";
-const promemoriaRuolo = `[PROTOCOLLO MULTI-AGENTE ATTIVO] Sei il Coordinatore/Dispatcher & Integratore. Per QUALSIASI nuova richiesta dell'utente (bugfix, nuove feature, refactor, manutenzione): NON implementare direttamente i file applicativi! Crea/aggiorna prima il task in ${dirCoord}/tasks/, aggiorna ${dirCoord}/CURRENT_SPRINT.md e instrada all'esecutore appropriato secondo AGENTS.md e ${dirCoord}/DISPATCH.md.`;
+if (!messaggioQuota) {
+  esci({ injectSteps: [] });
+}
 
 esci({
   injectSteps: [
     {
-      ephemeralMessage: `${promemoriaRuolo}${messaggioQuota}`,
+      systemMessage: {
+        systemMessage: messaggioQuota,
+        metadata: {
+          user_markdown: messaggioQuota,
+        },
+      },
     },
   ],
 });

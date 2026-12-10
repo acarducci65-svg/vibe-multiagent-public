@@ -1,4 +1,7 @@
-import { raccogliTelemetria, verificaSaluteHook } from "../telemetry.mjs";
+import { raccogliTelemetria, verificaSaluteHook, aggregaCostiClaude, leggiAgentiClaude } from "../telemetry.mjs";
+
+// Test offline: niente `claude agents --json` reale nelle chiamate senza opzioni esplicite.
+process.env.VIBE_CLAUDE_AGENTS = "0";
 import { writeFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -45,8 +48,20 @@ Riga log 2
 Riga log 3
 `);
 
-// Esegui telemetria
-const res = raccogliTelemetria(testDir);
+// Fixture log raw stream-json (P1-7): due dispatch Claude e un log non-Claude
+writeFileSync(join(logsDir, "T-001.jsonl"), [
+  JSON.stringify({ type: "system", subtype: "init", session_id: "s1" }),
+  "{riga corrotta \"result\"",
+  JSON.stringify({ type: "result", subtype: "success", total_cost_usd: 1.25, duration_ms: 1000, num_turns: 3,
+    usage: { input_tokens: 10, output_tokens: 20, cache_read_input_tokens: 300 },
+    modelUsage: { "claude-opus-5-5": { costUSD: 1.25, inputTokens: 10, outputTokens: 20 } }, written_at: "2026-12-10T10:00:00Z" }),
+  JSON.stringify({ type: "result", subtype: "error_max_budget_usd", is_error: true, total_cost_usd: 0.5, duration_ms: 500, num_turns: 1,
+    modelUsage: { "claude-sonnet-5-5": { costUSD: 0.5, inputTokens: 1, outputTokens: 2 } } }),
+].join("\n") + "\n");
+writeFileSync(join(logsDir, "T-002.jsonl"), JSON.stringify({ type: "result", status: "success" }) + "\n");
+
+// Esegui telemetria (offline: niente CLI claude per agents; il Mod può risultare active da cache o unverified)
+const res = raccogliTelemetria(testDir, null, { agentiClaude: false });
 
 assert.deepEqual(res.sessions, {});
 assert.deepEqual(res.worktrees, []);
@@ -56,19 +71,115 @@ assert.equal(res.coordDir, ".coord");
 assert.ok(res.hookHealth, "Telemetria deve contenere hookHealth (S-3 fix)");
 assert.equal(res.hookHealth.ok, true, "Hook health deve risultare ok con file presenti");
 assert.equal(res.hookHealth.agy_gate, "active");
-assert.equal(res.hookHealth.claude_mod, "active");
+assert.ok(["active", "unverified"].includes(res.hookHealth.claude_mod), res.hookHealth.claude_mod);
 assert.match(res.hookHealth.sha256.agy_gate, /^[a-f0-9]{64}$/);
 assert.match(res.hookHealth.sha256.claude_mod, /^[a-f0-9]{64}$/);
-// S-3: hook assenti o vuoti => missing e ok=false
+
+// Costi aggregati dai .jsonl
+assert.equal(res.claudeCosts.runs, 2, "solo gli eventi result con metriche Claude");
+assert.equal(res.claudeCosts.costUsd, 1.75);
+assert.equal(res.claudeCosts.numTurns, 4);
+assert.equal(res.claudeCosts.durationMs, 1500);
+assert.deepEqual(res.claudeCosts.usage, { inputTokens: 10, outputTokens: 20, cacheReadInputTokens: 300 });
+assert.deepEqual(Object.keys(res.claudeCosts.perModel).sort(), ["claude-opus-5-5", "claude-sonnet-5-5"]);
+assert.equal(res.claudeCosts.perTask["T-001"].runs, 2);
+assert.equal(res.claudeCosts.perTask["T-001"].lastAt, "2026-12-10T10:00:00Z");
+assert.equal(res.claudeCosts.perTask["T-002"], undefined, "un result senza metriche non crea voci");
+assert.deepEqual(res.claudeFleet, { ok: false, source: "disabled", sessions: [] });
+assert.equal(raccogliTelemetria(testDir, null, { agentiClaude: false, costiClaude: false }).claudeCosts, null);
+assert.equal(aggregaCostiClaude(join(testDir, "inesistente")).runs, 0);
+
+// S-3 (P1): salute claude_mod da `claude plugin validate`, in cache per impronta, con fallback offline
 {
-  const dirVuota = join(tmpdir(), "telemetry-hook-missing-" + Date.now());
-  mkdirSync(join(dirVuota, "claude-mod", "hooks"), { recursive: true });
-  writeFileSync(join(dirVuota, "claude-mod", "hooks", "register.js"), "");
-  const hh = verificaSaluteHook(testDir, dirVuota);
+  const base = mkdtempSync(join(tmpdir(), "telemetry-hook-"));
+  // hook assenti o vuoti => missing e ok=false (register.js da solo non basta più)
+  mkdirSync(join(base, "vuota", "claude-mod", "hooks"), { recursive: true });
+  writeFileSync(join(base, "vuota", "claude-mod", "hooks", "register.js"), "export const x = 1;");
+  let chiamate = 0;
+  const conta = () => { chiamate++; return { ok: true }; };
+  const hh = verificaSaluteHook(testDir, join(base, "vuota"), { validaMod: conta, fileCache: null });
   assert.equal(hh.ok, false);
   assert.equal(hh.agy_gate, "missing");
-  assert.equal(hh.claude_mod, "missing", "un file hook vuoto non è un hook attivo");
-  rmSync(dirVuota, { recursive: true, force: true });
+  assert.equal(hh.claude_mod, "missing", "senza manifest e hooks.json il Mod non è caricabile");
+  assert.equal(hh.sha256.claude_mod, null);
+  assert.equal(chiamate, 0, "nessuna validazione su un Mod mancante");
+
+  // Mod sintetico completo
+  const tools = join(base, "tools");
+  const mod = join(tools, "claude-mod");
+  mkdirSync(join(mod, ".claude-plugin"), { recursive: true });
+  mkdirSync(join(mod, "hooks"), { recursive: true });
+  writeFileSync(join(tools, "agy-gate.mjs"), "// gate");
+  writeFileSync(join(mod, ".claude-plugin", "plugin.json"), JSON.stringify({ name: "m", version: "4.0.0", license: "MIT" }));
+  writeFileSync(join(mod, "hooks", "hooks.json"), JSON.stringify({ modules: ["./register.ts"] }));
+  writeFileSync(join(mod, "hooks", "register.ts"), "export function register() {}\n");
+
+  // fallback sicuro: validatore non disponibile => unverified, ok resta true
+  const off = verificaSaluteHook(testDir, tools, { validaMod: () => null, fileCache: null });
+  assert.equal(off.claude_mod, "unverified");
+  assert.equal(off.claude_mod_verified, false);
+  assert.equal(off.ok, true);
+  assert.equal(verificaSaluteHook(testDir, tools, { validaMod: false, fileCache: null }).claude_mod, "unverified");
+
+  // validazione fallita => invalid, ok=false; il validatore che lancia non rompe la telemetria
+  writeFileSync(join(mod, "hooks", "register.ts"), "import { readFileSync } from 'node:fs';\n");
+  const ko = verificaSaluteHook(testDir, tools, { validaMod: () => ({ ok: false, detail: "cannot import node:fs" }), fileCache: null });
+  assert.equal(ko.claude_mod, "invalid");
+  assert.equal(ko.ok, false);
+  assert.match(ko.claude_mod_validation.detail, /node:fs/);
+  assert.equal(ko.claude_mod_validation.source, "custom");
+
+  // cache su file per impronta: seconda lettura senza validatore, invalidata se il Mod cambia
+  writeFileSync(join(mod, "hooks", "register.ts"), "export function register(on) {}\n");
+  const fileCache = join(base, "cache.json");
+  chiamate = 0;
+  const a = verificaSaluteHook(testDir, tools, { validaMod: conta, fileCache });
+  assert.equal(a.claude_mod, "active");
+  assert.equal(a.claude_mod_verified, true);
+  assert.equal(chiamate, 1);
+  const b = verificaSaluteHook(testDir, tools, { validaMod: () => { throw new Error("non deve servire"); }, fileCache });
+  assert.equal(b.claude_mod, "active");
+  assert.equal(b.claude_mod_validation.source, "cache");
+  assert.equal(b.sha256.claude_mod, a.sha256.claude_mod);
+  writeFileSync(join(mod, "hooks", "guardrails.ts"), "export const v = 2;\n");
+  const c = verificaSaluteHook(testDir, tools, { validaMod: () => { throw new Error("boom"); }, fileCache });
+  assert.notEqual(c.sha256.claude_mod, a.sha256.claude_mod, "un nuovo sorgente cambia l'impronta");
+  assert.equal(c.claude_mod, "unverified", "validatore in errore => fallback, non falso verde");
+  assert.ok(JSON.parse(readFileSync(fileCache, "utf8"))[a.sha256.claude_mod].ok);
+
+  // modulo dichiarato in hooks.json ma assente => missing
+  writeFileSync(join(mod, "hooks", "hooks.json"), JSON.stringify({ modules: ["./assente.ts"] }));
+  assert.equal(verificaSaluteHook(testDir, tools, { validaMod: conta, fileCache: null }).claude_mod, "missing");
+  rmSync(base, { recursive: true, force: true });
+}
+
+// Flotta Claude (P1-11): `claude agents --json` letto in modo difensivo, mockabile offline
+{
+  const ok = leggiAgentiClaude({ esegui: () => "avviso iniziale\n" + JSON.stringify([
+    { pid: 1, sessionId: "s1", name: "n", kind: "interactive", status: "busy", cwd: "C:\\x", startedAt: 0, token: "segreto" },
+    "spazzatura", null, { pid: "x", name: 42 },
+  ]) });
+  assert.equal(ok.ok, true);
+  assert.equal(ok.source, "custom");
+  assert.deepEqual(ok.sessions, [
+    { sessionId: "s1", name: "n", kind: "interactive", status: "busy", cwd: "C:\\x", pid: 1, startedAt: "1970-01-01T00:00:00.000Z" },
+    {},
+  ]);
+  assert.deepEqual(leggiAgentiClaude({ esegui: () => JSON.stringify({ agents: [{ sessionId: "a" }] }) }).sessions, [{ sessionId: "a" }]);
+  assert.equal(leggiAgentiClaude({ esegui: () => "non json" }).source, "invalid");
+  assert.equal(leggiAgentiClaude({ esegui: () => JSON.stringify({ x: 1 }) }).source, "invalid");
+  assert.equal(leggiAgentiClaude({ esegui: () => null }).source, "unavailable");
+  assert.equal(leggiAgentiClaude({ esegui: () => { throw new Error("ko"); } }).source, "unavailable");
+  const prev = process.env.VIBE_CLAUDE_AGENTS;
+  process.env.VIBE_CLAUDE_AGENTS = "0";
+  try {
+    assert.equal(leggiAgentiClaude().source, "disabled");
+  } finally {
+    if (prev === undefined) delete process.env.VIBE_CLAUDE_AGENTS; else process.env.VIBE_CLAUDE_AGENTS = prev;
+  }
+  const viaTelemetria = raccogliTelemetria(testDir, null, { agentiClaude: { esegui: () => "[]" } });
+  assert.deepEqual(viaTelemetria.claudeFleet.sessions, []);
+  assert.equal(viaTelemetria.claudeFleet.ok, true);
 }
 assert.ok(res.mail, "Telemetria deve contenere verifica della posta");
 assert.equal(res.milestone.titolo, "Sprint 1 â€” Setup e Core");

@@ -3,9 +3,10 @@ import { spawnSync } from "node:child_process";
 import { closeSync, mkdtempSync, openSync, readFileSync, rmSync, rmdirSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
-const VERSIONI_MINIME = { claude: "2.1.318", codex: "0.171.0", agy: "1.5.16" };
+const VERSIONI_MINIME = { claude: "2.1.318", codex: "0.171.0", agy: "1.5.24" };
+const PLUGIN_CLAUDE = fileURLToPath(new URL("./claude-mod/", import.meta.url));
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([\da-z-]+(?:\.[\da-z-]+)*))?(?:\+[\da-z-]+(?:\.[\da-z-]+)*)?$/i;
 const NUMERICO = /^\d+$/;
 const MS_GIORNO = 24 * 60 * 60 * 1000;
@@ -51,21 +52,21 @@ function presenteSuWindows(nome, env) {
     statSync(join(dir.replace(/^"|"$/g, ""), nome + suffisso), { throwIfNoEntry: false })?.isFile()));
 }
 
-function versioneDaCli(nome, env) {
-  const opzioni = { encoding: "utf8", env, timeout: 3000, windowsHide: true };
+function comandoCli(nome, args, env, cwd) {
+  const opzioni = { encoding: "utf8", env, cwd, timeout: 3000, windowsHide: true };
   const windows = process.platform === "win32";
   // CMD può usare lo stesso exit code per un comando assente e per uno fallito.
   if (windows && !presenteSuWindows(nome, env)) return null;
-  // I comandi sono nomi fissi, inclusi gli shim .cmd risolti dalla shell Windows.
+  // Gli argomenti sono costanti interne. I percorsi si passano tramite cwd.
   const avvia = stdio => windows
-    ? spawnSync(`${nome} --version`, { ...opzioni, stdio, shell: true })
-    : spawnSync(nome, ["--version"], { ...opzioni, stdio });
+    ? spawnSync([nome, ...args].join(" "), { ...opzioni, stdio, shell: true })
+    : spawnSync(nome, args, { ...opzioni, stdio });
   let esito = avvia(["ignore", "pipe", "pipe"]);
   let output = [esito.stdout, esito.stderr].join("\n");
   if (windows && esito.error?.code === "EPERM") {
     // In ambienti Windows limitati un handle di file può sostituire le pipe.
     const dir = mkdtempSync(join(tmpdir(), "vibe-preflight-cli-"));
-    const file = join(dir, "version");
+    const file = join(dir, "output");
     try {
       const fd = openSync(file, "wx");
       try {
@@ -80,8 +81,14 @@ function versioneDaCli(nome, env) {
     }
   }
   if (esito.error?.code === "ENOENT" || (windows && esito.status === 9009)) return null;
-  if (esito.error || esito.status !== 0) throw new Error("Comando --version non riuscito");
-  return output;
+  return { status: esito.status, output };
+}
+
+function versioneDaCli(nome, env) {
+  const risultato = comandoCli(nome, ["--version"], env);
+  if (!risultato) return null;
+  if (risultato.status !== 0) throw new Error("Comando --version non riuscito");
+  return risultato.output;
 }
 
 function verificaCli(nome, minima, leggiVersione) {
@@ -128,6 +135,46 @@ function verificaCredenziali(env, file, now) {
   return { stato, scadenza: new Date(data).toISOString(), giorniRimanenti, messaggio };
 }
 
+function verificaHooksAgy(radice) {
+  try {
+    const config = JSON.parse(readFileSync(join(radice, ".agents", "hooks.json"), "utf8").replace(/^\uFEFF/, ""));
+    if (!config || typeof config !== "object" || Array.isArray(config)) throw new TypeError();
+    return { stato: "OK", messaggio: ".agents/hooks.json contiene un oggetto JSON valido" };
+  } catch (err) {
+    if (err.code === "ENOENT") return null;
+    return { stato: "WARN", messaggio: ".agents/hooks.json non valido o illeggibile" };
+  }
+}
+
+function verificaComando(avvia, nome, args, cwd, messaggi) {
+  let esito;
+  try {
+    esito = avvia(nome, args, cwd);
+  } catch {
+    return { stato: "WARN", messaggio: messaggi.indisponibile };
+  }
+  if (esito?.status === 0) return { stato: "OK", messaggio: messaggi.ok };
+  return { stato: "WARN", messaggio: esito?.status === 1 ? messaggi.fallito : messaggi.indisponibile };
+}
+
+function inventarioCodex(versione) {
+  if (!versione || confrontaSemver(versione, VERSIONI_MINIME.codex) < 0) return null;
+  const strutturato = ["--json", "--output-schema", "-o"];
+  return {
+    versione,
+    locale: {
+      exec: [...strutturato, "--skip-git-repo-check", "--thread-source", "--worktree", "--ephemeral", "--approve-for-me"],
+      resume: [...strutturato, "--skip-git-repo-check"],
+      fork: [...strutturato, "--thread-source", "--worktree", "--ephemeral"],
+      review: ["--json", "-o", "--uncommitted", "--base", "--commit"],
+    },
+    remoto: { exec: ["--remote", "--json", "-o"], resume: ["--remote", "--json", "-o"] },
+    cloud: confrontaSemver(versione, "0.175.0") >= 0
+      ? { exec: ["--cloud", "--json"], resume: ["--cloud", "--json"] }
+      : null,
+  };
+}
+
 function controllaWorkspace(radice, env) {
   const stat = nome => statSync(join(radice, nome), { throwIfNoEntry: false });
   const attributi = stat(".gitattributes")?.isFile();
@@ -135,6 +182,7 @@ function controllaWorkspace(radice, env) {
   const agent = stat(".agent")?.isDirectory();
   const agents = stat(".agents")?.isDirectory();
   const electron = env.ELECTRON_RUN_AS_NODE === "1";
+  const hooksAgy = verificaHooksAgy(radice);
   return {
     gitattributes: attributi
       ? { stato: "OK", messaggio: ".gitattributes presente" }
@@ -153,6 +201,7 @@ function controllaWorkspace(radice, env) {
     electron: electron
       ? { stato: "WARN", messaggio: "ELECTRON_RUN_AS_NODE=1" }
       : { stato: "OK", messaggio: "ELECTRON_RUN_AS_NODE disattivato" },
+    ...(hooksAgy && { hooksAgy }),
   };
 }
 
@@ -162,9 +211,24 @@ export function eseguiPreflight({
   now = Date.now(),
   credentialFile = env.CLAUDE_CREDENTIAL_FILE ?? join(env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), ".credentials.json"),
   leggiVersione = nome => versioneDaCli(nome, env),
+  avviaControllo = (nome, args, cwd) => comandoCli(nome, args, env, cwd),
 } = {}) {
+  const cli = Object.entries(VERSIONI_MINIME).map(([nome, minima]) => verificaCli(nome, minima, leggiVersione));
+  const [claude, codex, agy] = cli;
+  const authAgy = agy.versione && confrontaSemver(agy.versione, "1.5.28") >= 0
+    ? verificaComando(avviaControllo, "agy", ["login", "--status"], radice, {
+        ok: "Sessione attiva", fallito: "Sessione non attiva",
+        indisponibile: "Stato della sessione non rilevabile",
+      })
+    : null;
+  const pluginClaude = claude.stato !== "MISSING"
+    ? verificaComando(avviaControllo, "claude", ["plugin", "validate", "."], PLUGIN_CLAUDE, {
+        ok: "Validazione di claude-mod riuscita", fallito: "Validazione di claude-mod fallita",
+        indisponibile: "Validazione di claude-mod non disponibile",
+      })
+    : null;
   return {
-    cli: Object.entries(VERSIONI_MINIME).map(([nome, minima]) => verificaCli(nome, minima, leggiVersione)),
+    cli, authAgy, pluginClaude, capacitaCodex: inventarioCodex(codex.versione),
     credenzialiClaude: verificaCredenziali(env, credentialFile, now),
     workspace: controllaWorkspace(radice, env),
   };
@@ -183,6 +247,19 @@ export function eseguiCliPreflight(args, opzioni) {
   if (report.credenzialiClaude) {
     const { stato, messaggio, scadenza } = report.credenzialiClaude;
     righe.push(`Credenziali Claude ${stato} — ${messaggio} (${scadenza})`);
+  }
+  for (const [nome, esito] of [["Auth AGY", report.authAgy], ["Plugin Claude", report.pluginClaude]]) {
+    if (esito) righe.push(`${nome} ${esito.stato} — ${esito.messaggio}`);
+  }
+  if (report.capacitaCodex) {
+    const { versione, ...modi } = report.capacitaCodex;
+    righe.push(`Capacità Codex per versione (${versione})`);
+    for (const [modo, comandi] of Object.entries(modi)) {
+      if (!comandi) continue;
+      for (const [comando, flags] of Object.entries(comandi)) {
+        righe.push(`  ${modo} ${comando} — ${flags.join(", ")}`);
+      }
+    }
   }
   righe.push(...Object.values(report.workspace).map(({ stato, messaggio }) => `${stato} — ${messaggio}`));
   return righe.join("\n");

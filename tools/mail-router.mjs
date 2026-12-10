@@ -16,11 +16,12 @@ import {
   renameSync,
   readdirSync,
   unlinkSync,
+  lstatSync,
   statSync,
   rmdirSync
 } from "node:fs";
 import { join, resolve } from "node:path";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { pathToFileURL } from "node:url";
 
 const ATTESA_RENAME = new Int32Array(new SharedArrayBuffer(4));
@@ -66,7 +67,15 @@ export function atomicWriteJson(filePath, data, maxRetries = 5) {
 /**
  * Invia un messaggio inserendolo nella outbox dell'agente mittente
  */
-export function inviaMessaggio({
+export function inviaMessaggio(options) {
+  return pubblicaMessaggio(options);
+}
+
+function outboxAgente(dirCoord, agent) {
+  return join(dirCoord, "mail", "agents", agent, "outbox");
+}
+
+function pubblicaMessaggio({
   dirCoord,
   from,
   to,
@@ -76,7 +85,7 @@ export function inviaMessaggio({
   taskId = null,
   dispatchId = null,
   requiresReply = false
-}) {
+}, { id, provenance } = {}) {
   if (!ATTI_PERMESSI.has(act)) {
     throw new Error(`Atto di comunicazione non valido: ${act}. Ammessi: ${Array.from(ATTI_PERMESSI).join(", ")}`);
   }
@@ -84,13 +93,13 @@ export function inviaMessaggio({
   const safeFrom = String(from).toLowerCase().replace(/[^a-z0-9_-]/g, "");
   const safeTo = String(to).toLowerCase().replace(/[^a-z0-9_-]/g, "");
 
-  const dirOutbox = join(dirCoord, "mail", "agents", safeFrom, "outbox");
+  const dirOutbox = outboxAgente(dirCoord, safeFrom);
   if (!existsSync(dirOutbox)) {
     mkdirSync(dirOutbox, { recursive: true });
   }
 
   const ts = new Date().toISOString().replace(/[:.]/g, "-");
-  const msgId = `msg-${ts}-${randomBytes(4).toString("hex")}`;
+  const msgId = id ?? `msg-${ts}-${randomBytes(4).toString("hex")}`;
 
   const payload = {
     id: msgId,
@@ -104,10 +113,72 @@ export function inviaMessaggio({
     requiresReply: Boolean(requiresReply),
     createdAt: new Date().toISOString()
   };
+  if (provenance) payload.provenance = provenance;
 
   const destFile = join(dirOutbox, `${msgId}.json`);
   atomicWriteJson(destFile, payload);
   return payload;
+}
+
+function testoPresente(value) {
+  return typeof value === "string" && value.trim().length > 0;
+}
+
+export function validaPropostaDot(proposta, { project, now = Date.now() } = {}) {
+  if (!proposta || typeof proposta !== "object" || Array.isArray(proposta)) {
+    throw new Error("Proposta Dot non valida: atteso un oggetto JSON");
+  }
+  const { schema_version, proposal_id, project: progetto, objective, acceptance_criteria, expires_at } = proposta;
+  if (schema_version !== 1) throw new Error("schema_version Dot non supportata: atteso 1");
+  if (typeof proposal_id !== "string" || !/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,127}$/.test(proposal_id)) {
+    throw new Error("proposal_id Dot non valido");
+  }
+  if (!testoPresente(project) || progetto !== project) throw new Error("project Dot non autorizzato");
+  if (!testoPresente(objective)) throw new Error("objective Dot obbligatorio");
+  if (!Array.isArray(acceptance_criteria) || acceptance_criteria.length === 0
+    || !Array.from(acceptance_criteria).every(testoPresente)) {
+    throw new Error("acceptance_criteria Dot: attesa una lista di stringhe non vuote");
+  }
+  const formato = /^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/;
+  const scadenza = typeof expires_at === "string" ? Date.parse(expires_at) : NaN;
+  if (!Number.isFinite(scadenza) || !formato.test(expires_at)) throw new Error("expires_at Dot non valido");
+  const giorno = expires_at.slice(0, 10);
+  const data = new Date(`${giorno}T00:00:00Z`);
+  if (!Number.isFinite(data.getTime()) || data.toISOString().slice(0, 10) !== giorno) {
+    throw new Error("expires_at Dot non valido");
+  }
+  if (!Number.isFinite(now)) throw new Error("Ora di validazione Dot non valida");
+  if (scadenza <= now) throw new Error("Proposta Dot scaduta");
+  return { schema_version, proposal_id, project: progetto, objective, acceptance_criteria, expires_at };
+}
+
+export function importaPropostaDot({ dirCoord, to, project, proposta }) {
+  if (typeof to !== "string" || !/^[a-z0-9][a-z0-9_-]*$/.test(to) || to === "dot") {
+    throw new Error("Destinatario Orchestratore non valido");
+  }
+  const validata = validaPropostaDot(proposta, { project });
+  const digest = createHash("sha256").update(validata.proposal_id).digest("hex");
+  const id = `msg-dot-${digest}`;
+  const outbox = outboxAgente(dirCoord, "dot");
+  const rilascia = acquisisciLock(dirCoord, TTL_LOCK_DEFAULT_MS);
+  if (!rilascia) throw new Error("Lock del router occupato. Riprovare l'import Dot");
+  try {
+    // Outbox e archivio formano un unico registro: la pubblicazione atomica
+    // del messaggio prenota l'ID e il router archivia prima di eliminare.
+    for (const dir of [outbox, join(outbox, ".done")]) {
+      if (lstatSync(join(dir, `${id}.json`), { throwIfNoEntry: false })) {
+        throw new Error(`Proposta Dot già importata (replay): ${validata.proposal_id}`);
+      }
+    }
+    if (Date.parse(validata.expires_at) <= Date.now()) throw new Error("Proposta Dot scaduta");
+    return pubblicaMessaggio({
+      dirCoord, from: "dot", to, act: "propose",
+      subject: `Proposta Dot ${validata.proposal_id}`,
+      body: JSON.stringify(validata),
+    }, { id, provenance: { source: "dot", trusted: false, approval: "pending-task-v2" } });
+  } finally {
+    rilascia();
+  }
 }
 
 function rimuoviProprietario(lock, owner) {
@@ -282,6 +353,7 @@ export function drenaInbox(dirCoord, agentId) {
 
 const USO = `Uso:
   mail-router.mjs send --from <agente> --to <agente> --act <atto> --subject <oggetto> [--body <testo>] [--task <id>] [--dispatch-id <id>] [--reply|--requires-reply] [--coord <dir>]
+  mail-router.mjs import-dot --file <proposta.json> --project <progetto> --to <orchestratore> [--coord <dir>]
   mail-router.mjs route [--coord <dir>]
   mail-router.mjs drain --agent <agente> [--coord <dir>]
   mail-router.mjs --help`;
@@ -295,8 +367,10 @@ function eseguiCli(args) {
   const allowed = {
     send: ["from", "to", "act", "subject", "body", "task", "dispatch-id", "coord", "reply", "requires-reply"],
     route: ["coord"],
-    drain: ["agent", "coord"]
+    drain: ["agent", "coord"],
+    "import-dot": ["file", "project", "to", "coord"]
   };
+  const required = { send: ["from", "to", "act", "subject"], drain: ["agent"], "import-dot": ["file", "project", "to"] };
   if (!Object.hasOwn(allowed, command)) throw new Error(`Comando non riconosciuto: ${command || "(mancante)"}`);
   const options = {};
   for (let i = 0; i < rest.length; i++) {
@@ -310,10 +384,16 @@ function eseguiCli(args) {
       options[key] = value;
     }
   }
-  for (const key of command === "send" ? ["from", "to", "act", "subject"] : command === "drain" ? ["agent"] : []) {
+  for (const key of required[command] ?? []) {
     if (!options[key]) throw new Error(`Opzione obbligatoria: --${key}`);
   }
   const coord = options.coord || ".coord";
+  if (command === "import-dot") {
+    const proposta = JSON.parse(readFileSync(options.file, "utf8").replace(/^\uFEFF/, ""));
+    const msg = importaPropostaDot({ dirCoord: coord, to: options.to, project: options.project, proposta });
+    console.log(JSON.stringify(msg));
+    return;
+  }
   const result = command === "send" ? inviaMessaggio({
     dirCoord: coord, from: options.from, to: options.to, act: options.act,
     subject: options.subject, body: options.body, taskId: options.task,

@@ -8,6 +8,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { assicuraGuardrailAgy } from "./adapters/agy.mjs";
 import { assicuraAllowlistClaude } from "./adapters/claude.mjs";
 import { assicuraGuardrailCodex } from "./adapters/codex.mjs";
 
@@ -172,6 +173,8 @@ export function cambiaOrchestratore({
     guardrailPath = assicuraGuardrailCodex(radice, gateScript);
   } else if (target === "claude") {
     guardrailPath = assicuraAllowlistClaude(radice, "workspace-write");
+  } else if (target === "agy") {
+    guardrailPath = assicuraGuardrailAgy(radice, { gateScript, coordRel });
   }
 
   const resumePrompt = costruisciPromptRipresa({

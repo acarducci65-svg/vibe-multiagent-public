@@ -21,6 +21,7 @@ try {
     credentialFile,
     now: Date.parse("2026-11-01T12:00:00Z"),
     leggiVersione: cli => ({ claude: "2.1.318 (Claude Code)", codex: "codex-cli 0.170.9", agy: null })[cli],
+    avviaControllo: () => ({ status: 0 }),
   };
   mkdirSync(join(radice, ".agent"));
   const iniziale = eseguiPreflight(options);
@@ -28,6 +29,9 @@ try {
     ["claude", "OK"], ["codex", "WARN"], ["agy", "MISSING"],
   ]);
   assert.equal(iniziale.credenzialiClaude, null);
+  assert.equal(iniziale.cli.find(({ nome }) => nome === "agy").minima, "1.5.24");
+  assert.equal(iniziale.authAgy, null);
+  assert.equal(iniziale.capacitaCodex, null);
   assert.equal(iniziale.workspace.gitattributes.stato, "WARN");
   assert.equal(iniziale.workspace.coord.stato, "WARN");
   assert.equal(iniziale.workspace.agents.stato, "WARN");
@@ -54,6 +58,41 @@ try {
   assert.equal(eseguiPreflight({ ...aggiornate, env: { loginExpiresAt: "2026-10-01" } }).credenzialiClaude.stato, "WARN");
   writeFileSync(credentialFile, "{corrotto");
   assert.equal(eseguiPreflight(aggiornate).credenzialiClaude, null);
+
+  const chiamate = [];
+  const versioni = { claude: "2.1.318", codex: "0.171.0", agy: "1.5.28-rc.1" };
+  const controlli = {
+    ...options,
+    leggiVersione: nome => versioni[nome],
+    avviaControllo: (nome, args) => {
+      chiamate.push([nome, args]);
+      return { status: 1 };
+    },
+  };
+  const hooksFile = join(radice, ".agents", "hooks.json");
+  writeFileSync(hooksFile, "{");
+  const prerelease = eseguiPreflight(controlli);
+  assert.equal(prerelease.authAgy, null);
+  assert.equal(prerelease.pluginClaude.stato, "WARN");
+  assert.equal(prerelease.workspace.hooksAgy.stato, "WARN");
+  assert.deepEqual(chiamate, [["claude", ["plugin", "validate", "."]]]);
+  assert.ok(prerelease.capacitaCodex.locale.resume.includes("--output-schema"));
+  assert.ok(prerelease.capacitaCodex.locale.exec.includes("--thread-source"));
+  assert.ok(prerelease.capacitaCodex.remoto.exec.includes("-o"));
+  assert.ok(!prerelease.capacitaCodex.remoto.exec.includes("--output-schema"));
+  assert.equal(prerelease.capacitaCodex.cloud, null);
+
+  versioni.agy = "1.5.28";
+  versioni.codex = "0.175.0";
+  writeFileSync(hooksFile, '{"hooks":{}}');
+  chiamate.length = 0;
+  const stabile = eseguiPreflight(controlli);
+  assert.ok(chiamate.some(([nome, args]) => nome === "agy" && args.join(" ") === "login --status"));
+  assert.equal(stabile.authAgy.stato, "WARN");
+  assert.equal(stabile.workspace.hooksAgy.stato, "OK");
+  assert.ok(stabile.capacitaCodex.cloud.exec.includes("--cloud"));
+  assert.equal(eseguiPreflight({ ...controlli, avviaControllo: () => ({ status: 0 }) }).authAgy.stato, "OK");
+  assert.equal(eseguiPreflight({ ...controlli, avviaControllo: () => { throw new Error("timeout"); } }).authAgy.stato, "WARN");
 } finally {
   rmSync(radice, { recursive: true, force: true });
 }

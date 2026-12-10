@@ -1,10 +1,11 @@
 {
   "name": "vibe-multiagent-mod",
   "displayName": "Vibe Multiagent Mod",
-  "version": "3.0.0",
-  "description": "In-process mechanical guardrails (Bash/PowerShell/PreSkillShellCommand), post-execution auto-checkpoint, PreCompact marker, worktree lifecycle tracking and cached terminal status band for Claude Code in multi-agent workflows",
+  "version": "4.0.0",
+  "description": "Mechanical guardrails for Bash/PowerShell/skill shell commands, post-execution auto-checkpoint, compaction marker, worktree registry and status line for Claude Code in vibe-multiagent workflows",
   "author": {
     "name": "Alessandro Carducci"
   },
+  "license": "MIT",
   "repository": "https://github.com/acarducci65-svg/vibe-multiagent-public"
 }

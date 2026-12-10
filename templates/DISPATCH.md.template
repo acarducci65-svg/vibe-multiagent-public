@@ -44,8 +44,8 @@ Per prevenire **qualsiasi errore di quoting, apici o caratteri speciali su Windo
 |---|---|---|---|
 | Claude Code | `node "{{DIR_SKILL}}/tools/runner.mjs" --task <ID> --coord "{{DIR_COORD}}" --prompt-file "{{DIR_COORD}}/prompts/<ID>.txt" --agent claude --profile workspace-write` | Anthropic | Il runner scrive l'allowlist scoped in `.claude/settings.local.json` e lancia `claude -p --output-format stream-json --verbose --permission-mode acceptEdits` (`plan` con `read-only`). Log in `{{DIR_COORD}}/logs/<ID>.log`. |
 | Codex CLI | `node "{{DIR_SKILL}}/tools/runner.mjs" --task <ID> --coord "{{DIR_COORD}}" --prompt-file "{{DIR_COORD}}/prompts/<ID>.txt" --agent codex --model gpt-6.2-sol --profile workspace-write` | OpenAI | Prompt via stdin a `codex exec --json --sandbox <profilo> --model ... -` (niente quoting su Windows). Su Windows istruisci Codex a usare `apply_patch` o un comando breve per singolo file (mai più report in un solo `powershell -Command`: limite `CreateProcess` 32.767 char, errore 206). |
-| AGY CLI | `node "{{DIR_SKILL}}/tools/runner.mjs" --task <ID> --coord "{{DIR_COORD}}" --prompt-file "{{DIR_COORD}}/prompts/<ID>.txt" --agent agy --profile workspace-write` | Google | `agy -p --output-format stream-json`. Pre-approvare i comandi esatti in `settings.json`; modelli Gemini 4 (`Neon`, `Hydrogen`, `Carbon`, `Orchestrator`) solo con i nomi restituiti da `agy models`. |
-| Sotto-agente AGY | `invoke_subagent` con `TypeName: self` | Google | Gestito internamente |
+| AGY CLI | `node "{{DIR_SKILL}}/tools/runner.mjs" --task <ID> --coord "{{DIR_COORD}}" --prompt-file "{{DIR_COORD}}/prompts/<ID>.txt" --agent agy --profile workspace-write` | Google | `agy -p --input-format text --output-format stream-json` (prompt via stdin; supporto `--effort`, `--print-timeout`, `--json-schema` e `autoMode` opt-in `--mode auto`). Permessi `Deny > Ask > Allow` con `command(regex:...)` in `settings.json`; modelli Gemini 4 solo con gli slug esatti restituiti da `agy models`. |
+| Fan-out intra-AGY | `invoke_subagent(workspace="branch"\|"share")` oppure `run_workflow` (read-only con `type_name="research"`) | Google | Solo per esplorazioni/audit paralleli intra-AGY (non sostituisce `runner.mjs` sui task formali). `/swarm` **solo su richiesta esplicita del Direttore**. |
 
 Il runner accetta `--task` (`-t`), `--coord` (`-c`, default `DIR_COORD` o `.coord`), `--prompt-file` (`-f`), `--agent` (`-a`, default `claude`), `--model` (`-m`), `--worktree` (`-w`), `--dispatch-id` (`-d`), `--profile read-only|workspace-write|host-tools` (default `workspace-write`), `--resume [SESSION_ID]`, `--timeout-ms <MS>` e `--director-override`; supporta anche `--cmd` o il comando dopo `--`. Il worktree imposta la cartella del processo figlio ed è registrato nel log; il dispatch ID è registrato nel log e passato al figlio come `DISPATCH_ID`. Il prompt file e la cartella di coordinamento relativi sono risolti dalla cartella di avvio del runner.
 
@@ -78,7 +78,7 @@ Tutto il lavoro della flotta è visibile in tempo reale aprendo `{{DIR_COORD}}/d
 - **Sessioni Resume & Worktree** (v3.0): sessioni registrate in `{{DIR_COORD}}/state/sessions.json` e worktree attivi in `{{DIR_COORD}}/state/worktrees.json`.
 
 Come consultare la dashboard:
-- Come **MCP App** (v3.0): registra `mcp.json` della skill (server `vibe-control-room`) e invoca il tool `open_control_room`: in Antigravity si apre nell'`aux_pane` o come vista globale. `get_fleet_state` restituisce lo stato aggiornato al modello e all'app.
+- Come **MCP App** (v3.0): `mcp_config.json` nella root del plugin abilita l'auto-discovery nativo in Antigravity del server `vibe-control-room` (`mcp.json` resta disponibile per client esterni); invoca il tool `open_control_room` per aprirla nell'`aux_pane` o come vista globale. `get_fleet_state` restituisce lo stato aggiornato al modello e all'app.
 - In **VS Code**: apri con estensione *Live Server* oppure tramite comando `Simple Browser: Show` puntando a `{{DIR_COORD}}/dashboard.html`.
 - In **Antigravity IDE**: apri la preview interna o qualsiasi browser locale. Se aperto via `file://`, la dashboard supporta anche il drag & drop diretto di `{{DIR_COORD}}/state.json`.
 
@@ -139,15 +139,30 @@ Non fidarti del solo codice di uscita (lezione da casi reali sul campo):
 - **Vitest in sandbox**: se il task include test con Vitest, indicare di eseguire `npx vitest run --configLoader runner <file>` per evitare blocchi `spawn EPERM`.
 - **Nessun `npm install` o migrazione complessa**: la sandbox di Codex non ha accesso di rete per installare nuovi pacchetti npm né permessi per `drizzle-kit generate` / `esbuild`.
 
-### Specifiche per AGY CLI
-- **Nomi modello reali (`agy models`)**: se devi forzare `--model`, non usare nomi teorici da fonti terze: verifica l'elenco esatto supportato dal client locale eseguendo `agy models` (famiglia Gemini 4: `Neon`, `Hydrogen`, `Carbon` e il profilo `Orchestrator`; usa il nome esatto restituito).
-- **Limite strutturale su comandi shell dinamici**: non delegare ad AGY CLI headless compiti che richiedono tool o comandi shell dinamici a formattazione libera (slash vs backslash, stdout vs file, flag opzionali). Poiché `command(...)` esige corrispondenza esatta, le varianti sintattiche generano un attrito di permessi superiore al valore del task. Usa AGY CLI headless solo per compiti i cui input sono file statici già sul disco (`read_file`) o comandi di verifica fissi e pre-approvati.
+### Specifiche per AGY CLI e Antigravity 2.0
+- **Permessi `settings.json` (`Deny > Ask > Allow` e `command(regex:...)`)**: in `~/.gemini/antigravity-cli/settings.json` Antigravity applica precedenza rigida **`Deny > Ask > Allow`**. `command(...)` supporta matching per prefisso/wildcard (`command(git)`, `command(*)`) ed **espressioni regolari con prefisso `regex:`** — ad esempio:
+  - `"command(regex:npm run (build|lint|test))"`
+  - `"command(regex:node .*validate-handover\\.mjs.*)"`
+  - `"command(regex:node --test .*)"`
+  Pre-approva le famiglie di comandi di verifica in `permissions.allow` e mantieni sempre i divieti (`git push`, `publish`, `deploy`, `--dangerously-*`) in `permissions.deny`. Per task che eseguono verifiche in Terminal Sandbox OS è inoltre disponibile l'opzione opt-in `autoMode` (`--mode auto`), mantenendo `plan` per `read-only` e `accept-edits` come default sicuro.
+- **Matrice operativa modelli Gemini 4 (`--model` + `--effort`)**: verifica **sempre** gli slug reali supportati dall'account locale con `agy models` prima di passarli a `--model` (mai nomi ricordati a memoria):
+
+| Profilo / Modello AGY (verificare slug con `agy models`) | `--effort` consigliato | Impiego raccomandato |
+|---|---|---|
+| **`Orchestrator`** | `medium` (`high` su milestone complesse) | Dispatcher & Integratore in Ambiente B (pianificazione + coordinamento + integrazione). |
+| **`Carbon`** | `high` (`xhigh` su audit critici) | Audit architetturali, sicurezza, gap analysis e sintesi triangolare a tre mani. |
+| **`Neon`** | `medium` | Coordinamento ordinario, code review, verifiche di integrazione e documentazione tecnica. |
+| **`Hydrogen`** | `low` / `medium` | Task meccanici delimitati, test mirati o scarico quando la quota `seven_day` supera il 70%. |
+
+- **Regola di scelta dello strumento di delega**:
+  - **`tools/runner.mjs` (cross-provider formale)**: obbligatorio per tutti i task formali di `{{DIR_COORD}}/tasks/` verso Claude CLI, Codex CLI o AGY CLI (log streaming `{{DIR_COORD}}/logs/`, Circuit Breaker a 4 livelli, resume `sessions.json`, validazione HANDOVER v2, telemetria).
+  - **`invoke_subagent(workspace="branch"|"share")` e `run_workflow` (fan-out intra-AGY)**: riservati a sotto-attività parallele interne ad Antigravity (es. audit multi-file read-only con `type_name="research"` o analisi in clone/working copy isolati senza sporcare il working tree condiviso). `agy-gate.mjs` consente automaticamente `run_workflow` puramente read-only e richiede `force_ask` su `workspace="inherit"` o script con scritture/shell senza override del Direttore.
+  - **`/swarm` (solo su richiesta esplicita del Direttore)**: non invocare mai `/swarm` d'iniziativa. `agy-gate.mjs` impone `force_ask` su `swarm(action="add")` salvo autorizzazione esplicita del Direttore (`.coord/SWARM_AUTHORIZED` o override), per evitare conflitti con la governance `.coord/`.
 - **Divieto di azioni fuori perimetro**: ribadisci nel prompt di non eseguire comandi shell o test non richiesti dal task (es. lanciare l'intera test suite `vitest` su un task di sola ricerca/documentazione causa timeout ingiustificati).
-- **Corrispondenza esatta dei permessi**: `command(...)` in `settings.json` richiede la corrispondenza esatta carattere per carattere del comando (nessuna regex o wildcard di coda parziale). Pre-approva i comandi delle verifiche del task prima del dispatch.
-- **Chiusura vincolante con Handover**: imporre nel prompt che la scrittura di `handover/<ID>.md` e l'aggiornamento dello stato siano le ultime tool call prima di uscire.
-- **Diagnosi comandi negati (confermata sul campo)**: se AGY esce con codice 0 ma con errore `"jetski: no output produced"` senza indicare il comando negato, ispeziona il transcript locale in:
+- **Chiusura vincolante con Handover e hook `Stop`**: imponi nel prompt che la scrittura di `handover/<ID>.md` e l'aggiornamento dello stato siano le ultime tool call prima di uscire. L'hook `Stop` (`agy-gate.mjs --event Stop`) verifica lo stato minimo del task `IN CORSO` (presenza di `Punto di ripresa` compilato e handover non vuoto) rispettando la guardia anti-loop `continuationActive === true` e la regola *"No Ghost Approval"*.
+- **Diagnosi `"jetski: no output produced"` e `transcript.jsonl`**: se AGY esce con errore `"jetski: no output produced"` (permesso o comando negato in headless), `tools/adapters/agy.mjs` emette ora automaticamente un evento diagnostico con il percorso diretto del transcript locale:
   `~/.gemini/antigravity-cli/brain/<conversation-id>/.system_generated/logs/transcript.jsonl`
-  nel blocco `PLANNER_RESPONSE` prima del rifiuto per risalire al comando o file esatto in 1 minuto.
+  Ispeziona il blocco `PLANNER_RESPONSE` prima del rifiuto per risalire al comando o file esatto in 1 minuto.
 
 ### Specifiche per Claude Code CLI
 - **Deliverable tassativamente su disco (File-First)**: non chiedere mai a Claude Code headless di "rispondere in markdown a video" o di emettere il report finale solo su stdout. `claude -p` emette il payload su stdout solo al termine dell'intera sequenza di tool call. Se la sessione viene interrotta o scade, l'intero lavoro di esplorazione va perso e i token sono bruciati a vuoto. Imponi sempre nel prompt di scrivere i risultati direttamente nei file riservati o in `{{DIR_COORD}}/handover/<ID>.md`.

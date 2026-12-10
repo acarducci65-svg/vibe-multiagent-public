@@ -1,27 +1,270 @@
 #!/usr/bin/env node
-// Hook PreToolUse di Antigravity: guardrail meccanico per agenti cooperativi.
-// Previene disattenzioni del modello (push, deploy, migrazioni non autorizzate, o self-coding non autorizzato).
+// Hook PreToolUse / Stop di Antigravity: guardrail meccanico per agenti cooperativi.
+// - PreToolUse: previene disattenzioni del modello (push, deploy, migrazioni non autorizzate, o self-coding non autorizzato).
+// - Stop: verifica stato minimo del task IN CORSO con guardia anti-loop su continuationActive.
 // NOTA DI SICUREZZA: è un presidio per mantenere il protocollo di cantiere ordinato,
 // non un perimetro impenetrabile di sandbox contro codice malevolo intenzionale.
-import { resolve, normalize } from "node:path";
-import { existsSync } from "node:fs";
+import { resolve, normalize, join, isAbsolute } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
 
 let grezzo = "";
 for await (const c of process.stdin) grezzo += c;
 const esci = (decision, reason) => { process.stdout.write(JSON.stringify({ decision, reason })); process.exit(0); };
 
+const idxEvent = process.argv.indexOf("--event");
+const cliEvent = idxEvent !== -1 ? (process.argv[idxEvent + 1] ?? "") : (process.argv.includes("--stop") ? "Stop" : "");
+const isCliStop = /^stop$/i.test(String(cliEvent).trim());
+const idxCoord = process.argv.indexOf("--coord");
+const cliCoord = idxCoord !== -1 && process.argv[idxCoord + 1] ? process.argv[idxCoord + 1].trim() : "";
+
 let p;
 try {
   p = JSON.parse(grezzo);
 } catch {
+  if (isCliStop) {
+    esci("allow", "");
+  }
   // S-2 fix: fail-closed per preservare la sicurezza meccanica contro payload corrotti o anomalie di input
   esci("deny", "Guardrail Antigravity: input JSON non valido o mancante. Richiesta bloccata in sicurezza (fail-closed).");
 }
+
+function estraiWsRoots(payload) {
+  const raw = Array.isArray(payload?.workspacePaths) && payload.workspacePaths.length > 0
+    ? payload.workspacePaths
+    : (typeof payload?.cwd === "string" && payload.cwd.trim() ? [payload.cwd.trim()] : []);
+  return {
+    rawWorkspacePaths: raw,
+    wsRoots: raw.map((x) => String(x).replace(/\\/g, "/").replace(/\/+$/, "")),
+  };
+}
+
+function valoreCompilato(raw) {
+  const v = String(raw ?? "").trim();
+  if (!v) return false;
+  if (/^\{\{.*\}\}$/.test(v)) return false;
+  if (/^\([^)]*\)$/.test(v)) return false;
+  if (/^[-—]+$/.test(v) || /^(?:n\/?d|tbd|todo)$/i.test(v)) return false;
+  return true;
+}
+
+function trovaDirCoord(roots, coordOpt) {
+  for (const r of roots) {
+    const candidati = [
+      coordOpt ? (isAbsolute(coordOpt) ? coordOpt : resolve(r, coordOpt)) : null,
+      process.env.DIR_COORD ? (isAbsolute(process.env.DIR_COORD) ? process.env.DIR_COORD : resolve(r, process.env.DIR_COORD)) : null,
+      resolve(r, ".coord"),
+      resolve(r, ".claude", "agents"),
+    ].filter(Boolean);
+    for (const c of candidati) {
+      if (existsSync(join(c, "tasks"))) return c;
+    }
+  }
+  return null;
+}
+
+function valutaStopHook(payload, roots, coordOpt) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) {
+    esci("allow", "");
+  }
+  // Guardia anti-loop obbligatoria: non bloccare mai se una continuazione da hook Stop è già attiva.
+  if (payload.continuationActive === true) {
+    esci("allow", "");
+  }
+  // Non forzare continuazioni su errori, cancellazione utente, limiti raggiunti o task background attivi.
+  if (typeof payload.error === "string" && payload.error.trim() !== "") {
+    esci("allow", "");
+  }
+  const termReason = typeof payload.terminationReason === "string" ? payload.terminationReason.trim() : "";
+  if (termReason && termReason !== "NO_TOOL_CALL") {
+    esci("allow", "");
+  }
+  if (payload.fullyIdle === false) {
+    esci("allow", "");
+  }
+
+  const coordDir = trovaDirCoord(roots, coordOpt);
+  if (!coordDir) {
+    esci("allow", "");
+  }
+  const dirTasks = join(coordDir, "tasks");
+  const dirHandover = join(coordDir, "handover");
+
+  let files = [];
+  try {
+    files = readdirSync(dirTasks).filter((f) => f.endsWith(".md")).sort();
+  } catch {
+    esci("allow", "");
+  }
+
+  const idAttivo = process.env.TASK_ATTIVO?.replace(/[^a-zA-Z0-9_-]/g, "") || "";
+  const inCorso = [];
+  for (const f of files) {
+    const fullPath = join(dirTasks, f);
+    let content = "";
+    try {
+      content = readFileSync(fullPath, "utf8");
+    } catch {
+      continue;
+    }
+    if (/^[ \t*-]*\*{0,2}Stato\*{0,2}\s*:\s*IN CORSO\b/im.test(content)) {
+      const stem = f.replace(/\.md$/i, "");
+      const canonical = stem.match(/^([A-Za-z]+-\d+)/)?.[1] ?? stem;
+      inCorso.push({ file: f, fullPath, stem, taskId: canonical, content });
+    }
+  }
+
+  if (inCorso.length === 0) {
+    esci("allow", "");
+  }
+
+  const selezionati = idAttivo
+    ? inCorso.filter((t) => t.stem === idAttivo || t.taskId === idAttivo || t.stem.startsWith(`${idAttivo}-`))
+    : [];
+  const daVerificare = selezionati.length > 0 ? selezionati : inCorso;
+
+  for (const t of daVerificare) {
+    const mStoPer = t.content.match(/^[ \t*-]*\*{0,2}Sto per\*{0,2}\s*:\s*(.*)$/im);
+    const mFatti = t.content.match(/^[ \t*-]*\*{0,2}Fatti\*{0,2}\s*:\s*(.*)$/im);
+    const haPuntoRipresa = valoreCompilato(mStoPer?.[1]) || valoreCompilato(mFatti?.[1]);
+    if (!haPuntoRipresa) {
+      esci(
+        "continue",
+        `Verifica Stop protocollo multi-agente: il task ${t.taskId} è ancora IN CORSO senza Punto di ripresa compilato (Sto per: o Fatti:). Aggiorna il Punto di ripresa in tasks/${t.file} oppure aggiorna lo stato del task prima di chiudere il turno.`
+      );
+    }
+
+    const candidatiHandover = Array.from(new Set([`${t.stem}.md`, `${t.taskId}.md`]));
+    for (const hName of candidatiHandover) {
+      const hPath = join(dirHandover, hName);
+      if (existsSync(hPath)) {
+        try {
+          const hContent = readFileSync(hPath, "utf8");
+          if (hContent.trim() === "") {
+            esci(
+              "continue",
+              `Verifica Stop protocollo multi-agente: l'handover handover/${hName} per il task ${t.taskId} è vuoto. Completa il documento di handover prima di chiudere il turno.`
+            );
+          }
+        } catch {}
+      }
+    }
+  }
+
+  esci("allow", "");
+}
+
+const isObjPayload = p !== null && typeof p === "object" && !Array.isArray(p);
+const isStopEvent = isCliStop || (
+  isObjPayload && (
+    /^stop$/i.test(String(p.hookEventName ?? "").trim()) ||
+    (!("toolCall" in p) && (typeof p.continuationActive === "boolean" || typeof p.terminationReason === "string"))
+  )
+);
+
+if (isStopEvent) {
+  const { wsRoots: stopWsRoots } = estraiWsRoots(p);
+  valutaStopHook(p, stopWsRoots, cliCoord);
+}
+
 // S-2: anche un JSON sintatticamente valido ma non conforme (null, array, scalare, toolCall assente) è input malformato
-if (p === null || typeof p !== "object" || Array.isArray(p) || p.toolCall === null || typeof p.toolCall !== "object" || Array.isArray(p.toolCall)) {
+if (!isObjPayload || p.toolCall === null || typeof p.toolCall !== "object" || Array.isArray(p.toolCall)) {
   esci("deny", "Guardrail Antigravity: payload non conforme (toolCall mancante o non valido). Richiesta bloccata in sicurezza (fail-closed).");
 }
 const nome = p?.toolCall?.name ?? "";
+
+// Fallback su p.cwd (payload hook AGY 2.0) quando workspacePaths è assente o vuoto
+const { rawWorkspacePaths, wsRoots } = estraiWsRoots(p);
+
+function haOverrideDirettore(roots, extraMarkers = []) {
+  const markers = ["AGY_DIRECT_EDIT", "EMERGENCY_OVERRIDE", ...extraMarkers];
+  for (const r of roots) {
+    for (const marker of markers) {
+      if (existsSync(resolve(r, ".coord", marker))) return true;
+    }
+  }
+  return false;
+}
+
+function rimuoviCommentiPython(source) {
+  let out = "";
+  let i = 0;
+  while (i < source.length) {
+    const ch = source[i];
+    if (ch === "'" || ch === '"') {
+      const triple = source.slice(i, i + 3) === ch.repeat(3);
+      const delim = triple ? ch.repeat(3) : ch;
+      out += delim;
+      i += delim.length;
+      while (i < source.length) {
+        if (!triple && source[i] === "\\" && i + 1 < source.length) {
+          out += source.slice(i, i + 2);
+          i += 2;
+          continue;
+        }
+        if (source.slice(i, i + delim.length) === delim) {
+          out += delim;
+          i += delim.length;
+          break;
+        }
+        out += source[i++];
+      }
+    } else if (ch === "#") {
+      while (i < source.length && source[i] !== "\n") i++;
+    } else {
+      out += source[i++];
+    }
+  }
+  return out;
+}
+
+function estraiChiamateFunzione(source, fnName) {
+  const calls = [];
+  const re = new RegExp(`(?<![.\\w])${fnName}\\s*\\(`, "g");
+  let match;
+  while ((match = re.exec(source)) !== null) {
+    let i = re.lastIndex;
+    let depth = 1;
+    const start = i;
+    while (i < source.length && depth > 0) {
+      const ch = source[i];
+      if (ch === "'" || ch === '"') {
+        const triple = source.slice(i, i + 3) === ch.repeat(3);
+        const delim = triple ? ch.repeat(3) : ch;
+        i += delim.length;
+        while (i < source.length) {
+          if (!triple && source[i] === "\\" && i + 1 < source.length) {
+            i += 2;
+            continue;
+          }
+          if (source.slice(i, i + delim.length) === delim) {
+            i += delim.length;
+            break;
+          }
+          i++;
+        }
+      } else {
+        if (ch === "(") depth++;
+        else if (ch === ")") depth--;
+        i++;
+      }
+    }
+    calls.push(source.slice(start, depth === 0 ? i - 1 : i));
+  }
+  return calls;
+}
+
+const TOOL_SOLA_LETTURA = new Set([
+  "read_file",
+  "view_file",
+  "view_file_outline",
+  "view_code_item",
+  "find_by_name",
+  "grep_search",
+  "list_dir",
+  "list_resources",
+  "read_resource",
+  "search_web",
+]);
 
 // 1. Intercettazione modifiche file sorgente (No Self-Coding senza autorizzazione del Direttore)
 // Antigravity 2.0 introduce write_file / edit_file (args.Path); i nomi legacy restano supportati.
@@ -47,7 +290,6 @@ if (STRUMENTI_SCRITTURA.has(nome)) {
     }
 
     // Risoluzione del percorso relativo rispetto al workspace root
-    const wsRoots = (p.workspacePaths ?? []).map((x) => String(x).replace(/\\/g, "/").replace(/\/+$/, ""));
     let relPath = "";
     let foundWs = "";
 
@@ -85,21 +327,82 @@ if (STRUMENTI_SCRITTURA.has(nome)) {
     }
 
     // Se è un file sorgente applicativo, controlla se è presente un marker di override del Direttore
-    let overridePresente = false;
-    for (const r of wsRoots) {
-      if (existsSync(resolve(r, ".coord", "AGY_DIRECT_EDIT")) ||
-          existsSync(resolve(r, ".coord", "EMERGENCY_OVERRIDE"))) {
-        overridePresente = true;
-        break;
-      }
-    }
-
-    if (overridePresente) {
+    if (haOverrideDirettore(wsRoots)) {
       esci("allow", "");
     }
 
     const pathMostrato = relPath || normTarget;
     esci("force_ask", `ATTENZIONE PROTOCOLLO MULTI-AGENTE: Antigravity sta modificando direttamente il file sorgente (${pathMostrato}) invece di delegare il task a Claude Code o Codex CLI. Conferma SOLO se hai esplicitamente autorizzato l'intervento diretto di AGY per blocchi temporanei o quote esaurite di Claude o Codex.`);
+  }
+  esci("allow", "");
+}
+
+// 2. Intercettazione run_workflow: consente solo workflow read-only senza workspace="inherit", salvo override del Direttore
+if (nome === "run_workflow") {
+  if (haOverrideDirettore(wsRoots)) {
+    esci("allow", "");
+  }
+  const args = p?.toolCall?.args ?? {};
+  const explicitWs = String(args.workspace ?? args.Workspace ?? args?.Args?.workspace ?? "").trim().toLowerCase();
+  if (explicitWs === "inherit") {
+    esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: run_workflow usa workspace=\"inherit\" sul working tree condiviso. Conferma SOLO se autorizzato esplicitamente dal Direttore.");
+  }
+
+  let source = "";
+  const inlineScript = args.Script ?? args.script ?? "";
+  const scriptPath = args.ScriptPath ?? args.scriptPath ?? "";
+  if (typeof inlineScript === "string" && inlineScript.trim()) {
+    source = inlineScript;
+  } else if (typeof scriptPath === "string" && scriptPath.trim()) {
+    const baseDir = (typeof args.Cwd === "string" && args.Cwd.trim()) || wsRoots[0] || process.cwd();
+    const resolvedPath = resolve(baseDir, scriptPath.trim());
+    try {
+      source = readFileSync(resolvedPath, "utf8");
+    } catch {
+      esci("force_ask", `ATTENZIONE PROTOCOLLO MULTI-AGENTE: impossibile ispezionare lo script di run_workflow (${scriptPath}) per verificare che sia read-only. Conferma SOLO se autorizzato dal Direttore.`);
+    }
+  } else {
+    esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: run_workflow invocato senza Script/ScriptPath ispezionabile. Conferma SOLO se autorizzato dal Direttore.");
+  }
+
+  const cleaned = rimuoviCommentiPython(source);
+
+  if (/\bworkspace\s*=\s*["']inherit["']/i.test(cleaned)) {
+    esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: lo script run_workflow specifica workspace=\"inherit\" sul workspace condiviso. Conferma SOLO se autorizzato dal Direttore.");
+  }
+
+  const agentCalls = estraiChiamateFunzione(cleaned, "agent");
+  for (const callArgs of agentCalls) {
+    const isReadOnlyAgent = /\btype_name\s*=\s*["']research["']/i.test(callArgs);
+    if (!isReadOnlyAgent) {
+      esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: run_workflow avvia agent() non read-only (senza type_name=\"research\"), rischiando self-coding sul workspace. Conferma SOLO se autorizzato dal Direttore.");
+    }
+  }
+
+  const toolCalls = estraiChiamateFunzione(cleaned, "call_tool");
+  for (const callArgs of toolCalls) {
+    const m = callArgs.match(/^\s*["']([a-zA-Z0-9_.-]+)["']/);
+    const toolName = m ? m[1] : "";
+    if (!toolName || !TOOL_SOLA_LETTURA.has(toolName)) {
+      esci("force_ask", `ATTENZIONE PROTOCOLLO MULTI-AGENTE: run_workflow invoca call_tool(${toolName || "dinamico"}) non read-only. Conferma SOLO se autorizzato dal Direttore.`);
+    }
+  }
+
+  if (/(?:\b(?:subprocess|os\.system|os\.popen|shutil\.(?:rmtree|move|copy|copy2|copytree)|open\s*\([^)]*,\s*["'][^"']*[wax+])|\.write_(?:text|bytes)\s*\()/i.test(cleaned)) {
+    esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: lo script run_workflow contiene operazioni di scrittura file o esecuzione shell. Conferma SOLO se autorizzato dal Direttore.");
+  }
+
+  esci("allow", "");
+}
+
+// 3. Intercettazione swarm: richiedi conferma su action="add" salvo autorizzazione esplicita del Direttore
+if (nome === "swarm") {
+  const action = String(p?.toolCall?.args?.action ?? p?.toolCall?.args?.Action ?? "").trim().toLowerCase();
+  if (action === "add") {
+    if (haOverrideDirettore(wsRoots, ["SWARM_AUTHORIZED"])) {
+      esci("allow", "");
+    }
+    esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: swarm(action=\"add\") avvia worker autonomi al di fuori del protocollo runner .coord/. Conferma SOLO se il Direttore ha invocato esplicitamente /swarm o autorizzato l'operazione.");
   }
   esci("allow", "");
 }
@@ -125,7 +428,7 @@ const VIETATI = [
 for (const [re, motivo] of VIETATI) if (re.test(cmd)) esci("deny", `Vietato dal protocollo: ${motivo}. Chiedi al Direttore.`);
 
 // Cancellazioni su percorsi fuori dal workspace (inclusi percorsi relativi tipo ../ o comandi multipli)
-const radici = (p.workspacePaths ?? []).map((x) => normalize(resolve(x)).toLowerCase());
+const radici = rawWorkspacePaths.map((x) => normalize(resolve(x)).toLowerCase());
 const comandi = cmd.split(/[;&|]+/);
 for (const c of comandi) {
   const matchRimozione = c.trim().match(/^(?:rm|del|rmdir|Remove-Item|erase)\b\s*(.*)$/i);

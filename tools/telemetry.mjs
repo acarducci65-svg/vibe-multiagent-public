@@ -1,11 +1,13 @@
 #!/usr/bin/env node
 // Motore di telemetria: scansiona .coord/ e genera .coord/state.json per la Control Room Dashboard.
-import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, mkdirSync, openSync, readSync, closeSync, renameSync, watch } from "node:fs";
-import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync, readdirSync, existsSync, statSync, mkdirSync, openSync, readSync, closeSync, renameSync, unlinkSync, watch } from "node:fs";
+import { execFileSync, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { tmpdir } from "node:os";
 import { join, resolve, isAbsolute, dirname, basename, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validaHandover } from "./validate-handover.mjs";
+import { metricheDaResult } from "./adapters/claude.mjs";
 
 const __dirname = import.meta.dirname ?? dirname(fileURLToPath(import.meta.url));
 
@@ -38,33 +40,286 @@ function verificaConsegna(dirCoord, id) {
   return undefined;
 }
 
+const cliClaudeDisattivata = () => process.env.VIBE_SKIP_CLAUDE_CLI === "1";
+
+/**
+ * Esegue la CLI `claude` in modo sincrono. Su Windows `claude` è uno shim .cmd: serve la shell,
+ * con argomenti quotati. Restituisce `null` se il processo non parte o va in timeout.
+ */
+function eseguiClaude(args, timeout) {
+  const opts = { encoding: "utf8", timeout, windowsHide: true, maxBuffer: 8 * 1024 * 1024 };
+  let r;
+  try {
+    r = process.platform === "win32"
+      ? spawnSync(["claude", ...args.map((a) => (/[\s&|<>^()]/.test(a) ? `"${a}"` : a))].join(" "), { ...opts, shell: true })
+      : spawnSync("claude", args, opts);
+  } catch {
+    return null;
+  }
+  if (r.error || r.status === null) return null;
+  return { status: r.status, out: `${r.stdout ?? ""}${r.stderr ?? ""}` };
+}
+
+/**
+ * Validatore reale del Claude Mod: `claude plugin validate <dir>` (sola lettura, nessuna chiamata al modello).
+ * `null` = verifica non disponibile (CLI assente, disattivata, timeout o output non riconosciuto).
+ */
+export function validaModConCli(dirMod) {
+  if (cliClaudeDisattivata() || process.env.VIBE_CLAUDE_VALIDATE === "0") return null;
+  const r = eseguiClaude(["plugin", "validate", dirMod], 60_000);
+  if (!r) return null;
+  if (r.status === 0 && /Validation passed/i.test(r.out)) return { ok: true, detail: "Validation passed" };
+  if (/not recognized|command not found|ENOENT|unknown command/i.test(r.out)) return null;
+  if (r.status !== 0 && /validation failed|error/i.test(r.out)) return { ok: false, detail: r.out.trim().slice(-800) };
+  return null;
+}
+
+const FILE_CACHE_VALIDAZIONE = join(tmpdir(), "vibe-multiagent-claude-mod-validate.json");
+const cacheValidazione = new Map();
+
+/** Impronta del Mod: manifest, hooks.json e tutti i moduli in hooks/. `null` se il Mod non è caricabile. */
+export function improntaClaudeMod(dirMod) {
+  try {
+    const manifest = readFileSync(join(dirMod, ".claude-plugin", "plugin.json"));
+    const hooksJson = readFileSync(join(dirMod, "hooks", "hooks.json"));
+    const moduli = JSON.parse(hooksJson.toString("utf8"))?.modules;
+    if (!Array.isArray(moduli) || moduli.length === 0) return null;
+    for (const m of moduli) {
+      if (typeof m !== "string" || readFileSync(join(dirMod, "hooks", m)).length === 0) return null;
+    }
+    const h = createHash("sha256").update(manifest).update(hooksJson);
+    const sorgenti = readdirSync(join(dirMod, "hooks")).filter((f) => /\.(m?[jt]s)$/.test(f)).sort();
+    for (const f of sorgenti) h.update(`\0${f}\0`).update(readFileSync(join(dirMod, "hooks", f)));
+    return h.digest("hex");
+  } catch {
+    return null;
+  }
+}
+
+function validazioneInCache(sha, fileCache) {
+  if (cacheValidazione.has(sha)) return { ...cacheValidazione.get(sha), source: "cache" };
+  if (!fileCache) return null;
+  const voce = leggiJsonOpzionale(fileCache)?.[sha];
+  if (!voce || typeof voce.ok !== "boolean") return null;
+  cacheValidazione.set(sha, voce);
+  return { ...voce, source: "cache" };
+}
+
+function salvaValidazione(sha, esito, fileCache) {
+  cacheValidazione.set(sha, esito);
+  if (!fileCache) return;
+  try {
+    const dati = leggiJsonOpzionale(fileCache) ?? {};
+    dati[sha] = esito;
+    const chiavi = Object.keys(dati);
+    for (const k of chiavi.slice(0, Math.max(0, chiavi.length - 20))) delete dati[k];
+    const tmp = `${fileCache}.${process.pid}.tmp`;
+    writeFileSync(tmp, JSON.stringify(dati), "utf8");
+    renameSync(tmp, fileCache);
+  } catch {}
+}
+
 /**
  * S-3: stato di salute degli hook meccanici (agy-gate, claude-mod) incluso nel battito di telemetria.
- * "active" = file presente, leggibile e non vuoto; "missing" altrimenti. sha256 permette di rilevare
- * manomissioni confrontandolo con la matrice invarianti dell'HANDOVER.
+ *
+ * - agy_gate: "active" = file presente e non vuoto; "missing" altrimenti.
+ * - claude_mod (P1): non più la sola esistenza di register.js, ma l'esito di `claude plugin validate`,
+ *   in cache per impronta sha256 del Mod (memoria + file in tmpdir), così una modifica la invalida.
+ *   Stati: "active" (validazione passata), "invalid" (fallita), "unverified" (Mod caricabile ma
+ *   CLI assente/disattivata: fallback sicuro per i test offline), "missing" (manifest, hooks.json
+ *   o un modulo dichiarato assente/vuoto).
+ * `ok` è falso con agy_gate mancante o claude_mod "missing"/"invalid"; `claude_mod_verified` dice se
+ * l'esito viene da una validazione reale.
+ *
  * @param {string} [radice] - radice del progetto (riportata nel risultato)
  * @param {string} [dirStrumenti] - cartella tools/ della skill (default: quella di questo file)
+ * @param {{ validaMod?: false | ((dirMod: string) => ({ ok: boolean, detail?: string } | null)), fileCache?: string | null }} [opzioni]
  */
-export function verificaSaluteHook(radice = process.cwd(), dirStrumenti = __dirname) {
-  const controlla = (p) => {
-    try {
-      const buf = readFileSync(p);
-      if (buf.length === 0) return { stato: "missing", sha256: null };
-      return { stato: "active", sha256: createHash("sha256").update(buf).digest("hex") };
-    } catch {
-      return { stato: "missing", sha256: null };
+export function verificaSaluteHook(radice = process.cwd(), dirStrumenti = __dirname, opzioni = {}) {
+  const { validaMod = validaModConCli, fileCache = FILE_CACHE_VALIDAZIONE } = opzioni;
+  let agy = { stato: "missing", sha256: null };
+  try {
+    const buf = readFileSync(join(dirStrumenti, "agy-gate.mjs"));
+    if (buf.length > 0) agy = { stato: "active", sha256: createHash("sha256").update(buf).digest("hex") };
+  } catch {}
+
+  const dirMod = join(dirStrumenti, "claude-mod");
+  const shaMod = improntaClaudeMod(dirMod);
+  let statoMod = "missing";
+  let validazione = { source: "none", ok: null };
+  if (shaMod) {
+    let esito = validazioneInCache(shaMod, fileCache);
+    if (!esito && typeof validaMod === "function") {
+      let r = null;
+      try {
+        r = validaMod(dirMod);
+      } catch {}
+      if (r && typeof r.ok === "boolean") {
+        const voce = { ok: r.ok, checkedAt: new Date().toISOString(), ...(r.detail ? { detail: String(r.detail).slice(0, 800) } : {}) };
+        salvaValidazione(shaMod, voce, fileCache);
+        esito = { ...voce, source: validaMod === validaModConCli ? "cli" : "custom" };
+      }
     }
-  };
-  const agy = controlla(join(dirStrumenti, "agy-gate.mjs"));
-  const mod = controlla(join(dirStrumenti, "claude-mod", "hooks", "register.js"));
+    if (esito) {
+      statoMod = esito.ok ? "active" : "invalid";
+      validazione = esito;
+    } else {
+      statoMod = "unverified";
+      validazione = { source: "unavailable", ok: null };
+    }
+  }
   return {
-    ok: agy.stato === "active" && mod.stato === "active",
+    ok: agy.stato === "active" && (statoMod === "active" || statoMod === "unverified"),
     agy_gate: agy.stato,
-    claude_mod: mod.stato,
-    sha256: { agy_gate: agy.sha256, claude_mod: mod.sha256 },
+    claude_mod: statoMod,
+    claude_mod_verified: statoMod === "active" || statoMod === "invalid",
+    claude_mod_validation: validazione,
+    sha256: { agy_gate: agy.sha256, claude_mod: shaMod },
     radice: resolve(radice),
     checkedAt: new Date().toISOString(),
   };
+}
+
+const cacheCostiLog = new Map();
+
+function sommaUsage(dest, usage) {
+  if (!usage) return;
+  for (const [k, v] of Object.entries(usage)) if (typeof v === "number") dest[k] = (dest[k] ?? 0) + v;
+}
+
+function metricheDaFileJsonl(path) {
+  const st = statSync(path);
+  const chiave = `${st.size}:${st.mtimeMs}`;
+  const inCache = cacheCostiLog.get(path);
+  if (inCache?.chiave === chiave) return inCache.metriche;
+  // Gli eventi result stanno in coda: oltre 16 MB si legge solo l'ultima porzione.
+  const max = 16 * 1024 * 1024;
+  let testo;
+  if (st.size <= max) {
+    testo = readFileSync(path, "utf8");
+  } else {
+    const buf = Buffer.alloc(max);
+    const fd = openSync(path, "r");
+    try {
+      readSync(fd, buf, 0, max, st.size - max);
+    } finally {
+      closeSync(fd);
+    }
+    testo = buf.toString("utf8");
+  }
+  const metriche = [];
+  for (const riga of testo.split(/\r?\n/)) {
+    if (!riga.includes('"result"')) continue;
+    let ev;
+    try {
+      ev = JSON.parse(riga);
+    } catch {
+      continue;
+    }
+    const m = metricheDaResult(ev);
+    if (m && (m.costUsd !== undefined || m.usage)) metriche.push({ ...m, at: typeof ev.written_at === "string" ? ev.written_at : undefined });
+  }
+  cacheCostiLog.set(path, { chiave, metriche });
+  return metriche;
+}
+
+/**
+ * P1-7: aggrega costo e consumo dei dispatch Claude dai log raw `<dirLogs>/*.jsonl` (eventi `result`
+ * stream-json). Nessuna rete: lettura locale con cache per dimensione/mtime. Disattivabile con
+ * VIBE_CLAUDE_COSTS=0 o con `raccogliTelemetria(..., { costiClaude: false })`.
+ */
+export function aggregaCostiClaude(dirLogs) {
+  const totale = { runs: 0, costUsd: 0, durationMs: 0, numTurns: 0, usage: {}, perModel: {}, perTask: {} };
+  let files = [];
+  try {
+    files = readdirSync(dirLogs).filter((f) => f.endsWith(".jsonl")).sort();
+  } catch {
+    return totale;
+  }
+  for (const f of files) {
+    let lista;
+    try {
+      lista = metricheDaFileJsonl(join(dirLogs, f));
+    } catch {
+      continue;
+    }
+    if (lista.length === 0) continue;
+    const taskId = f.replace(/\.jsonl$/, "");
+    const t = (totale.perTask[taskId] = { runs: 0, costUsd: 0, durationMs: 0, numTurns: 0, usage: {}, lastAt: null });
+    for (const m of lista) {
+      for (const dest of [totale, t]) {
+        dest.runs++;
+        dest.costUsd += m.costUsd ?? 0;
+        dest.durationMs += m.durationMs ?? 0;
+        dest.numTurns += m.numTurns ?? 0;
+        sommaUsage(dest.usage, m.usage);
+      }
+      if (m.at) t.lastAt = m.at;
+      for (const [modello, mu] of Object.entries(m.modelUsage ?? {})) {
+        sommaUsage((totale.perModel[modello] ??= {}), mu);
+      }
+    }
+    t.costUsd = Math.round(t.costUsd * 1e6) / 1e6;
+  }
+  totale.costUsd = Math.round(totale.costUsd * 1e6) / 1e6;
+  return totale;
+}
+
+let cacheAgenti = null;
+
+/** Normalizza in modo difensivo l'output di `claude agents --json` (formato non garantito stabile). */
+export function normalizzaAgentiClaude(dati) {
+  const lista = Array.isArray(dati) ? dati
+    : Array.isArray(dati?.agents) ? dati.agents
+    : Array.isArray(dati?.sessions) ? dati.sessions : null;
+  if (!lista) return null;
+  const str = (v) => (typeof v === "string" && v.length <= 1024 ? v : undefined);
+  return lista.filter((a) => a && typeof a === "object" && !Array.isArray(a)).slice(0, 50).map((a) => {
+    const out = {};
+    for (const k of ["sessionId", "name", "kind", "status", "cwd"]) if (str(a[k]) !== undefined) out[k] = a[k];
+    if (Number.isInteger(a.pid)) out.pid = a.pid;
+    if (typeof a.startedAt === "number" && Number.isFinite(a.startedAt)) out.startedAt = new Date(a.startedAt).toISOString();
+    else if (str(a.startedAt)) out.startedAt = a.startedAt;
+    return out;
+  });
+}
+
+/**
+ * P1-11: sessioni Claude attive (interattive e background) da `claude agents --json`.
+ * Mai bloccante oltre 5 s, risultato in cache per `ttlMs`. Disattivabile con VIBE_CLAUDE_AGENTS=0
+ * (o VIBE_SKIP_CLAUDE_CLI=1); `esegui` permette di iniettare un mock nei test offline.
+ * @param {{ esegui?: () => string | null, ttlMs?: number, adesso?: number }} [opzioni]
+ */
+export function leggiAgentiClaude(opzioni = {}) {
+  const { esegui, ttlMs = 60_000, adesso = Date.now() } = opzioni;
+  if (!esegui && (cliClaudeDisattivata() || process.env.VIBE_CLAUDE_AGENTS === "0")) {
+    return { ok: false, source: "disabled", sessions: [] };
+  }
+  if (!esegui && cacheAgenti && adesso - cacheAgenti.t < ttlMs) return cacheAgenti.valore;
+  let testo = null;
+  try {
+    if (esegui) {
+      testo = esegui();
+    } else {
+      const r = eseguiClaude(["agents", "--json"], 5_000);
+      testo = r && r.status === 0 ? r.out : null;
+    }
+  } catch {}
+  let valore;
+  if (typeof testo !== "string") {
+    valore = { ok: false, source: "unavailable", sessions: [] };
+  } else {
+    let sessions = null;
+    try {
+      const inizio = testo.search(/[[{]/);
+      sessions = normalizzaAgentiClaude(JSON.parse(inizio >= 0 ? testo.slice(inizio) : testo));
+    } catch {}
+    valore = sessions
+      ? { ok: true, source: esegui ? "custom" : "cli", sessions, checkedAt: new Date(adesso).toISOString() }
+      : { ok: false, source: "invalid", sessions: [] };
+  }
+  if (!esegui) cacheAgenti = { t: adesso, valore };
+  return valore;
 }
 
 export function verificaPosta(dirCoord, tasks = []) {
@@ -249,7 +504,15 @@ export function estraiMemoryGraph(dirCoord, tasks = []) {
   return { nodes, edges };
 }
 
-export function raccogliTelemetria(radice = process.cwd(), customCoord = null) {
+/**
+ * @param {string} [radice]
+ * @param {string|null} [customCoord]
+ * @param {{ saluteHook?: object, costiClaude?: boolean, agentiClaude?: boolean | object }} [opzioni]
+ *   - saluteHook: opzioni per verificaSaluteHook (es. `{ validaMod: false }` nei test offline)
+ *   - costiClaude: false disattiva l'aggregazione costi (anche VIBE_CLAUDE_COSTS=0)
+ *   - agentiClaude: false la disattiva, un oggetto viene passato a leggiAgentiClaude (mock `esegui`)
+ */
+export function raccogliTelemetria(radice = process.cwd(), customCoord = null, opzioni = {}) {
   const coordNome = customCoord ?? process.env.DIR_COORD ?? ".coord";
   const dirCoord = isAbsolute(coordNome) ? coordNome : join(radice, coordNome);
 
@@ -625,7 +888,12 @@ function pulisciValoreMd(valore) {
   const projectName = basename(projectDir);
   const coordRel = relative(projectDir, dirCoord) || coordNome;
 
-  const hookHealth = verificaSaluteHook(radice);
+  const hookHealth = verificaSaluteHook(radice, __dirname, opzioni.saluteHook ?? {});
+  const claudeCosts = opzioni.costiClaude === false || process.env.VIBE_CLAUDE_COSTS === "0"
+    ? null : aggregaCostiClaude(dirLogs);
+  const claudeFleet = opzioni.agentiClaude === false
+    ? { ok: false, source: "disabled", sessions: [] }
+    : leggiAgentiClaude(typeof opzioni.agentiClaude === "object" ? opzioni.agentiClaude : {});
   const mail = verificaPosta(dirCoord, tasks);
   const circuitBreaker = verificaCircuitBreaker(dirCoord);
   const memoryGraph = estraiMemoryGraph(dirCoord, tasks);
@@ -643,6 +911,8 @@ function pulisciValoreMd(valore) {
     logs,
     quota,
     hookHealth,
+    claudeCosts,
+    claudeFleet,
     mail,
     circuitBreaker,
     memoryGraph,

@@ -150,6 +150,16 @@ export class CircuitBreaker {
   }
 }
 
+/**
+ * Un hook che blocca un'azione (es. gate del Claude Mod: exit 2 o decisione block/deny)
+ * conta come errore tool per il Circuit Breaker. Restituisce true se l'evento è stato registrato.
+ */
+export function registraHookBloccato(breaker, evento) {
+  if (evento?.type !== "hook" || !evento.blocked) return false;
+  breaker.registraToolResult(true, evento.detail ?? "Hook bloccato");
+  return true;
+}
+
 export function parsaRigaNdjson(riga) {
   const rigaPulita = riga.replace(/\r$/, "");
   const trimmed = rigaPulita.trim();
@@ -310,6 +320,48 @@ function valoreOpzione(opzioni, i, nome) {
   return v;
 }
 
+export const LIVELLI_EFFORT = Object.freeze(["low", "medium", "high", "xhigh", "max"]);
+
+/** Flag provider opzionali e adattatori che li supportano. */
+const SUPPORTO_FLAG = Object.freeze({
+  effort: ["--effort", ["claude", "agy"]],
+  maxBudgetUsd: ["--max-budget-usd", ["claude"]],
+  fallbackModel: ["--fallback-model", ["claude"]],
+  schemaFile: ["--json-schema/--output-schema", ["claude", "agy", "codex"]],
+  printTimeout: ["--print-timeout", ["agy"]],
+  ephemeral: ["--ephemeral", ["codex"]],
+  threadSource: ["--thread-source", ["codex"]],
+});
+
+/**
+ * Traduce i flag provider del runner nelle opzioni di `ADATTATORI[agent].buildCommand`.
+ * Lo schema è un file: `claude`/`agy` ricevono il contenuto JSON (`jsonSchema`),
+ * `codex` il percorso assoluto (`outputSchema`), come richiesto dalle rispettive CLI.
+ */
+export function opzioniProvider(agent, flag, radice = process.cwd()) {
+  const out = {};
+  if (flag.effort !== undefined) out.effort = flag.effort;
+  if (flag.maxBudgetUsd !== undefined) out.maxBudgetUsd = flag.maxBudgetUsd;
+  if (flag.fallbackModel !== undefined) out.fallbackModel = flag.fallbackModel;
+  if (flag.printTimeout !== undefined) out.printTimeout = flag.printTimeout;
+  if (flag.threadSource !== undefined) out.threadSource = flag.threadSource;
+  if (flag.ephemeral === true) out.ephemeral = true;
+  if (flag.schemaFile !== undefined) {
+    const path = resolve(radice, flag.schemaFile);
+    if (agent === "codex") {
+      out.outputSchema = path;
+    } else {
+      try {
+        // Forma compatta su una riga: è un singolo argomento CLI e resta leggibile nel log.
+        out.jsonSchema = JSON.stringify(JSON.parse(readFileSync(path, "utf8")));
+      } catch (err) {
+        throw new ErroreArgomenti(`Schema JSON non leggibile o non valido: ${path} (${err.message})`);
+      }
+    }
+  }
+  return out;
+}
+
 export function analizzaArgomenti(argv) {
   let taskId = "generale";
   let dirCoord = process.env.DIR_COORD || ".coord";
@@ -322,6 +374,7 @@ export function analizzaArgomenti(argv) {
   let resume = null;
   let timeoutMs = null;
   let directorOverride = false;
+  const flagProvider = {};
 
   const args = argv.slice(2);
   const doppioTrattino = args.indexOf("--");
@@ -367,6 +420,29 @@ export function analizzaArgomenti(argv) {
       }
     } else if (a === "--director-override") {
       directorOverride = true;
+    } else if (a === "--effort") {
+      const valore = valoreOpzione(opzioni, ++i, a);
+      if (!LIVELLI_EFFORT.includes(valore)) {
+        throw new ErroreArgomenti(`--effort non valido: ${valore} (ammessi: ${LIVELLI_EFFORT.join(", ")})`);
+      }
+      flagProvider.effort = valore;
+    } else if (a === "--max-budget-usd") {
+      const valore = valoreOpzione(opzioni, ++i, a);
+      const n = Number(valore);
+      if (!/^\d+(\.\d+)?$/.test(valore) || !Number.isFinite(n) || n <= 0) {
+        throw new ErroreArgomenti(`--max-budget-usd non valido: ${valore}`);
+      }
+      flagProvider.maxBudgetUsd = n;
+    } else if (a === "--fallback-model") {
+      flagProvider.fallbackModel = valoreOpzione(opzioni, ++i, a);
+    } else if (a === "--json-schema" || a === "--output-schema") {
+      flagProvider.schemaFile = valoreOpzione(opzioni, ++i, a);
+    } else if (a === "--print-timeout") {
+      flagProvider.printTimeout = valoreOpzione(opzioni, ++i, a);
+    } else if (a === "--ephemeral") {
+      flagProvider.ephemeral = true;
+    } else if (a === "--thread-source") {
+      flagProvider.threadSource = valoreOpzione(opzioni, ++i, a);
     } else if (a === "--dispatch-id" || a === "-d") {
       dispatchId = valoreOpzione(opzioni, ++i, "--dispatch-id");
       if (!REGEX_DISPATCH_ID.test(dispatchId)) {
@@ -379,14 +455,27 @@ export function analizzaArgomenti(argv) {
 
   if (!Object.hasOwn(ADATTATORI, agent)) throw new ErroreArgomenti(`--agent non valido: ${agent}`);
   if (cmdTokens.length && resume) throw new ErroreArgomenti("--resume richiede un adattatore nativo");
+  for (const [chiave, [nome, ammessi]] of Object.entries(SUPPORTO_FLAG)) {
+    if (flagProvider[chiave] !== undefined && !ammessi.includes(agent)) {
+      throw new ErroreArgomenti(`${nome} non è supportato da --agent ${agent} (ammessi: ${ammessi.join(", ")})`);
+    }
+  }
+  if (flagProvider.ephemeral && resume) throw new ErroreArgomenti("--ephemeral è incompatibile con --resume");
+  const provider = opzioniProvider(agent, flagProvider);
   if (!cmd && (promptFile || resume || agent === "codex") && doppioTrattino === -1) {
+    // nativeCli: true allinea il log al comando realmente lanciato da eseguiRunner.
+    // Il prompt segnaposto attiva la forma stdin di AGY senza leggere il file qui.
     const { exe, args: argsProvider } = ADATTATORI[agent].buildCommand({
-      profile, model, directorOverride, resumeId: typeof resume === "string" ? resume : null,
+      ...provider, prompt: promptFile ? "<prompt-file>" : "", profile, model, directorOverride,
+      resumeId: typeof resume === "string" ? resume : null, nativeCli: true,
     });
     cmd = [exe, ...argsProvider.filter(arg => arg !== "")].join(" ");
   }
 
-  return { taskId, dirCoord, cmd, cmdTokens, promptFile, agent, model, worktree, dispatchId, profile, resume, timeoutMs, directorOverride };
+  return {
+    taskId, dirCoord, cmd, cmdTokens, promptFile, agent, model, worktree, dispatchId, profile, resume,
+    timeoutMs, directorOverride, provider,
+  };
 }
 
 // --cmd accetta un eseguibile e i suoi argomenti quotati. Dopo -- i token sono già separati.
@@ -574,6 +663,9 @@ const USO = [
   "Uso: node runner.mjs --task <ID> [--coord <DIR>] [--worktree <PATH>] [--dispatch-id <ID>]",
   "     [--profile read-only|workspace-write] [--timeout-ms <MS>] [--prompt-file <FILE>]",
   "     [--agent claude|codex|agy] [--model <MODELLO>] [--resume [SESSION_ID]] [--director-override]",
+  "     [--effort low|medium|high|xhigh|max] (claude, agy) [--max-budget-usd <NUM>] [--fallback-model <MODELLO>] (claude)",
+  "     [--json-schema|--output-schema <FILE>] (claude, agy: contenuto JSON; codex: percorso)",
+  "     [--print-timeout <DURATA>] (agy) [--ephemeral] [--thread-source <SOURCE>] (codex)",
   "     oppure: node runner.mjs [opzioni] -- <ESEGUIBILE> [ARGOMENTI] (o --cmd \"<ESEGUIBILE> [ARGOMENTI]\")",
 ].join("\n") + "\n";
 
@@ -762,7 +854,7 @@ export function eseguiRunner(argv = process.argv) {
         codex.assicuraGuardrailCodex(cwd);
       }
       command = ADATTATORI[agent].buildCommand({
-        prompt, profile, model, cwd, resumeId, allowlistPath, directorOverride, nativeCli: true,
+        ...argomenti.provider, prompt, profile, model, cwd, resumeId, allowlistPath, directorOverride, nativeCli: true,
       });
     }
   } catch (err) {
@@ -834,6 +926,7 @@ export function eseguiRunner(argv = process.argv) {
       breaker.registraToolCall(evento.name ?? "tool", evento.input);
     }
     if (evento.type === "tool_result") breaker.registraToolResult(evento.isError, descrivi(evento.detail));
+    registraHookBloccato(breaker, evento);
     if (evento.type === "session" && typeof evento.sessionId === "string" && evento.sessionId !== sessionId) {
       try {
         salvaSessione(dirCoord, taskId, { provider: agent, cwd, profile }, evento.sessionId);

@@ -5,7 +5,7 @@
 // su Windows per eseguibili complessi (msedge.exe, Playwright, nlm, rete),
 // bloccando preventivamente (exit 2) comandi di pubblicazione, deploy, migrazioni
 // o bypass permessi non autorizzati dal Direttore.
-import { existsSync, readFileSync } from "node:fs";
+import { lstatSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { fileURLToPath } from "node:url";
@@ -43,19 +43,21 @@ function ugualeCostante(a, b) {
 export function overrideFirmato(cwd = process.cwd()) {
   const token = process.env.DIRECTOR_TOKEN ?? "";
   if (token.length < LUNGHEZZA_MINIMA_TOKEN) return false;
+  const coord = resolve(cwd, ".coord");
+  if (!lstatSync(coord, { throwIfNoEntry: false })?.isDirectory()) return false;
   for (const nome of ["DIRECTOR_OVERRIDE", "EMERGENCY_OVERRIDE"]) {
-    const p = resolve(cwd, ".coord", nome);
-    if (!existsSync(p)) continue;
+    const p = resolve(coord, nome);
     try {
+      if (!lstatSync(p, { throwIfNoEntry: false })?.isFile()) continue;
       const contenuto = readFileSync(p, "utf8").trim();
-      if (ugualeCostante(contenuto, token) || ugualeCostante(contenuto, firmaOverride(token))) return true;
+      if (ugualeCostante(contenuto, firmaOverride(token))) return true;
     } catch {}
   }
   return false;
 }
 
 export function estraiComandoDaPayload(payload) {
-  if (!payload || typeof payload !== "object") return "";
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "";
   const cand = [
     payload.command,
     payload.cmd,
@@ -67,19 +69,18 @@ export function estraiComandoDaPayload(payload) {
     payload.toolCall?.args?.command,
     payload.toolCall?.args?.CommandLine,
   ];
-  for (const c of cand) {
-    if (typeof c === "string" && c.trim()) return c;
-  }
-  return "";
+  const presenti = cand.filter(c => c !== undefined);
+  const primo = presenti[0];
+  return typeof primo === "string" && primo.trim() && presenti.every(c => c === primo) ? primo : "";
 }
 
 export function valutaComandoCodex(cmd, cwd = process.cwd()) {
-  if (!cmd || typeof cmd !== "string") return { allowed: true };
-  if (process.env.DIRECTOR_OVERRIDE === "1" || overrideFirmato(cwd)) {
-    return { allowed: true };
+  if (typeof cmd !== "string" || !cmd.trim() || cmd.includes("\0")) {
+    return { allowed: false, reason: "Guardrail Codex: comando assente o non interpretabile (fail-closed)." };
   }
   for (const [re, motivo] of COMANDI_VIETATI) {
     if (re.test(cmd)) {
+      if (overrideFirmato(cwd)) return { allowed: true };
       return {
         allowed: false,
         reason: `Vietato dal protocollo Vibe Multiagent (Codex Gate): ${motivo}. Riservato al Direttore umano.`,
@@ -92,14 +93,9 @@ export function valutaComandoCodex(cmd, cwd = process.cwd()) {
 async function main() {
   let grezzo = "";
   for await (const chunk of process.stdin) grezzo += chunk;
-  const trimmed = grezzo.trim();
-  if (!trimmed) {
-    process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
-    process.exit(0);
-  }
   let payload;
   try {
-    payload = JSON.parse(trimmed);
+    payload = JSON.parse(grezzo);
   } catch {
     const reason = "Guardrail Codex: payload JSON non valido (fail-closed).";
     process.stderr.write(reason + "\n");
@@ -107,16 +103,17 @@ async function main() {
     process.exit(2);
   }
 
-  const cwd = typeof payload?.cwd === "string" && payload.cwd ? payload.cwd : process.cwd();
   const cmd = estraiComandoDaPayload(payload);
-  const esito = valutaComandoCodex(cmd, cwd);
+  const esito = valutaComandoCodex(cmd);
   if (!esito.allowed) {
     process.stderr.write(esito.reason + "\n");
     process.stdout.write(JSON.stringify({ decision: "block", reason: esito.reason }) + "\n");
     process.exit(2);
   }
-  process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
-  process.exit(0);
+  // Il protocollo nativo usa exit 0 e stdout vuoto quando il gate non interviene.
+  if (payload.hook_event_name !== "PreToolUse") {
+    process.stdout.write(JSON.stringify({ decision: "allow" }) + "\n");
+  }
 }
 
 const isCli = process.argv[1] && resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1]);

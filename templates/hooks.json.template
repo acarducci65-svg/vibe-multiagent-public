@@ -2,7 +2,7 @@
   "protocollo-multi-agente": {
     "PreToolUse": [
       {
-        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
+        "matcher": "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_workflow|swarm",
         "hooks": [
           {
             "type": "command",
@@ -24,11 +24,25 @@
         ]
       }
     ],
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node {{DIR_SKILL}}/tools/agy-quota-banner.mjs --event SessionStart",
+        "timeout": 15
+      }
+    ],
     "PreInvocation": [
       {
         "type": "command",
-        "command": "node {{DIR_SKILL}}/tools/agy-quota-banner.mjs",
+        "command": "node {{DIR_SKILL}}/tools/agy-quota-banner.mjs --event PreInvocation",
         "timeout": 20
+      }
+    ],
+    "Stop": [
+      {
+        "type": "command",
+        "command": "node {{DIR_SKILL}}/tools/agy-gate.mjs --event Stop --coord {{DIR_COORD}}",
+        "timeout": 10
       }
     ]
   }

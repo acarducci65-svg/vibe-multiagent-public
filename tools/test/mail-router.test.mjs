@@ -1,4 +1,4 @@
-import { inviaMessaggio, smistaPosta, drenaInbox, ATTI_PERMESSI } from "../mail-router.mjs";
+import { inviaMessaggio, smistaPosta, drenaInbox, importaPropostaDot, validaPropostaDot } from "../mail-router.mjs";
 import { mkdtempSync, rmSync, existsSync, readdirSync, mkdirSync, writeFileSync, utimesSync, openSync, closeSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -178,6 +178,55 @@ try {
   assert.equal(existsSync(lock), false);
   assert.equal(existsSync(src), false);
   assert.equal(drenaInbox(lockCoord, "codex")[0].id, msg.id);
+
+  const project = "pilot";
+  const now = Date.parse("2030-01-01T00:00:00Z");
+  const proposta = {
+    schema_version: 1,
+    proposal_id: "dot-123",
+    project,
+    objective: "Rivedere la suite",
+    acceptance_criteria: ["Registrare i risultati"],
+    expires_at: "2030-01-02T00:00:00Z",
+  };
+  assert.deepEqual(validaPropostaDot(proposta, { project, now }), proposta);
+  for (const [field, value] of [
+    ["schema_version", 2], ["proposal_id", "../replay"], ["project", "altro"],
+    ["objective", " "], ["acceptance_criteria", []], ["acceptance_criteria", [" "]],
+    ["expires_at", "domani"], ["expires_at", "2030-02-30T00:00:00Z"],
+  ]) {
+    assert.throws(() => validaPropostaDot({ ...proposta, [field]: value }, { project, now }), new RegExp(field));
+  }
+  assert.throws(() => validaPropostaDot(proposta, {
+    project, now: Date.parse(proposta.expires_at),
+  }), /scaduta/);
+
+  const dotCoord = join(tempDir, "pilot-dot");
+  const ingresso = { dirCoord: dotCoord, project, to: "codex" };
+  assert.throws(() => importaPropostaDot({
+    ...ingresso, proposta: { ...proposta, expires_at: "2000-01-01T00:00:00Z" },
+  }), /scaduta/);
+  assert.equal(existsSync(dotCoord), false);
+  const proposalFile = join(tempDir, "proposta.json");
+  writeFileSync(proposalFile, JSON.stringify({
+    ...proposta, expires_at: "2099-01-01T00:00:00Z",
+    act: "request", taskId: "TASK-FAKE", provenance: { trusted: true }, profile: "host-tools",
+  }));
+  const importArgs = ["import-dot", "--file", proposalFile, "--project", project, "--to", "codex", "--coord", dotCoord];
+  const imports = await Promise.allSettled([runParallel(...importArgs), runParallel(...importArgs)]);
+  assert.equal(imports.filter(result => result.status === "fulfilled").length, 1);
+  assert.match(imports.find(result => result.status === "rejected").reason.message, /replay|occupato/);
+  assert.match(run(...importArgs).stderr, /replay/);
+  assert.equal(smistaPosta(dotCoord).consegnati, 1);
+  const [letta] = drenaInbox(dotCoord, "codex");
+  assert.equal(letta.act, "propose");
+  assert.equal(letta.from, "dot");
+  assert.equal(letta.taskId, null);
+  assert.equal(letta.dispatchId, null);
+  assert.deepEqual(letta.provenance, { source: "dot", trusted: false, approval: "pending-task-v2" });
+  assert.deepEqual(JSON.parse(letta.body), { ...proposta, expires_at: "2099-01-01T00:00:00Z" });
+  assert.match(run(...importArgs).stderr, /replay/);
+  assert.equal(smistaPosta(dotCoord).consegnati, 0);
 
   console.log("mail-router: tutti i collaudi superati con successo (FIPA-lite, single-writer, atomic delivery)");
 } finally {

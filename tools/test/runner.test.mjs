@@ -343,13 +343,16 @@ const argv = (...a) => ["node", "runner.mjs", ...a];
   assert.equal(rd.cmd, "node -v", "Codex con comando dopo --: nessun override");
 }
 {
+  // La preview usa nativeCli: true, quindi coincide con il comando realmente lanciato.
   const r = analizzaArgomenti(argv("--agent", "claude", "--prompt-file", "p.txt", "--model", "opus", "--worktree", "wt", "--dispatch-id", "D1"));
-  assert.equal(r.cmd, "claude -p --output-format stream-json --verbose --permission-mode acceptEdits --model opus");
+  assert.equal(r.cmd, ["claude", ...claude.buildCommand({ model: "opus", nativeCli: true }).args].join(" "));
+  assert.match(r.cmd, /^claude -p --output-format stream-json --verbose --permission-mode acceptEdits --permission-prompts none /);
+  assert.match(r.cmd, /--plugin-dir .*--model opus$/);
   assert.equal(r.worktree, "wt");
   assert.equal(r.dispatchId, "D1");
   const ra = analizzaArgomenti(argv("--agent", "AGY", "--prompt-file", "p.txt", "-m", "gemini-3.1-pro-high", "--dispatch-id", "D2"));
   assert.equal(ra.agent, "agy");
-  assert.equal(ra.cmd, "agy -p --output-format stream-json --model gemini-3.1-pro-high");
+  assert.equal(ra.cmd, "agy -p --input-format text --output-format stream-json --model gemini-3.1-pro-high --mode accept-edits");
   assert.equal(ra.dispatchId, "D2");
   assert.equal(analizzaArgomenti(argv("--agent", "claude")).cmd, "", "Claude senza prompt-file né --cmd: nessun default (uso)");
   assert.equal(analizzaArgomenti(argv("--task", "T")).worktree, null, "Senza --worktree: null");
@@ -361,6 +364,89 @@ assert.throws(() => analizzaArgomenti(argv("--worktree", "--task", "T")), Errore
 assert.throws(() => analizzaArgomenti(argv("--dispatch-id")), ErroreArgomenti, "--dispatch-id senza valore");
 assert.throws(() => analizzaArgomenti(argv("--dispatch-id", "a b;rm")), /dispatch-id non valido/, "--dispatch-id con caratteri non ammessi");
 assert.throws(() => analizzaArgomenti(argv("--dispatch-id", "x".repeat(65))), ErroreArgomenti, "--dispatch-id troppo lungo");
+
+// 10b. Flag provider P0/P1 passati ai 3 adapter (analizzaArgomenti + preview nativa)
+const schemaFile = join(testDir, "schema.json");
+const schemaObj = { type: "object", properties: { esito: { type: "string" } }, required: ["esito"] };
+writeFileSync(schemaFile, JSON.stringify(schemaObj, null, 2));
+const schemaCompatto = JSON.stringify(schemaObj);
+{
+  const r = analizzaArgomenti(argv(
+    "--agent", "claude", "--prompt-file", "p.txt", "--effort", "xhigh", "--max-budget-usd", "2.5",
+    "--fallback-model", "sonnet", "--json-schema", schemaFile,
+  ));
+  assert.deepEqual(r.provider, { effort: "xhigh", maxBudgetUsd: 2.5, fallbackModel: "sonnet", jsonSchema: schemaCompatto });
+  const atteso = claude.buildCommand({ ...r.provider, nativeCli: true }).args;
+  assert.ok(atteso.join(" ").includes(`--max-budget-usd 2.5 --fallback-model sonnet --effort xhigh --json-schema ${schemaCompatto}`));
+  assert.equal(r.cmd, ["claude", ...atteso].join(" "));
+}
+{
+  const r = analizzaArgomenti(argv(
+    "--agent", "codex", "--output-schema", schemaFile, "--ephemeral", "--thread-source", "vibe-runner",
+  ));
+  assert.deepEqual(r.provider, { outputSchema: schemaFile, ephemeral: true, threadSource: "vibe-runner" });
+  assert.equal(r.cmd, `codex exec --json --sandbox workspace-write --output-schema ${schemaFile} --thread-source vibe-runner --ephemeral -`);
+  assert.equal(analizzaArgomenti(argv("--agent", "codex", "--json-schema", schemaFile)).provider.outputSchema, schemaFile,
+    "--json-schema è alias di --output-schema per codex");
+}
+{
+  const r = analizzaArgomenti(argv(
+    "--agent", "agy", "--prompt-file", "p.txt", "--effort", "high", "--print-timeout", "15m", "--output-schema", schemaFile,
+  ));
+  assert.deepEqual(r.provider, { effort: "high", printTimeout: "15m", jsonSchema: schemaCompatto });
+  assert.equal(r.cmd,
+    `agy -p --input-format text --output-format stream-json --effort high --print-timeout 15m --json-schema ${schemaCompatto} --mode accept-edits`);
+}
+assert.deepEqual(analizzaArgomenti(argv("--task", "T")).provider, {}, "Senza flag provider: nessuna opzione aggiuntiva");
+assert.throws(() => analizzaArgomenti(argv("--effort", "ultra")), /--effort non valido/);
+assert.throws(() => analizzaArgomenti(argv("--effort")), ErroreArgomenti);
+for (const budget of ["0", "-1", "abc", "1e3"]) {
+  assert.throws(() => analizzaArgomenti(argv("--max-budget-usd", budget)), ErroreArgomenti, `budget ${budget}`);
+}
+assert.throws(() => analizzaArgomenti(argv("--agent", "codex", "--effort", "low")), /--effort non è supportato da --agent codex/);
+assert.throws(() => analizzaArgomenti(argv("--agent", "agy", "--max-budget-usd", "1")), /non è supportato/);
+assert.throws(() => analizzaArgomenti(argv("--agent", "claude", "--ephemeral")), /--ephemeral non è supportato/);
+assert.throws(() => analizzaArgomenti(argv("--agent", "codex", "--print-timeout", "5m")), /--print-timeout non è supportato/);
+assert.throws(() => analizzaArgomenti(argv("--agent", "agy", "--thread-source", "x")), /--thread-source non è supportato/);
+assert.throws(() => analizzaArgomenti(argv("--agent", "codex", "--ephemeral", "--resume", "s")), /incompatibile con --resume/);
+assert.throws(() => analizzaArgomenti(argv("--json-schema", join(testDir, "assente.json"))), /Schema JSON non leggibile/);
+writeFileSync(join(testDir, "schema-rotto.json"), "{ non json");
+assert.throws(() => analizzaArgomenti(argv("--agent", "agy", "--json-schema", join(testDir, "schema-rotto.json"))), ErroreArgomenti);
+
+// 10c. Hook bloccati del Mod alimentano il Circuit Breaker come errori tool
+{
+  const { registraHookBloccato } = await import("../runner.mjs");
+  const { cb, eventi, tipi } = nuovoBreaker();
+  const bloccato = { provider: "claude", type: "hook", phase: "response", blocked: true, detail: "gate: git push vietato" };
+  assert.equal(registraHookBloccato(cb, { ...bloccato, blocked: false }), false, "Hook non bloccante ignorato");
+  assert.equal(registraHookBloccato(cb, { type: "hook", phase: "started" }), false);
+  assert.equal(registraHookBloccato(cb, { type: "tool_result", blocked: true }), false, "Solo eventi hook");
+  assert.equal(cb.consecutiveErrors, 0);
+  assert.equal(registraHookBloccato(cb, bloccato), true);
+  assert.equal(cb.state, "steering");
+  registraHookBloccato(cb, { ...bloccato, detail: undefined });
+  assert.equal(cb.state, "constrained");
+  registraHookBloccato(cb, bloccato);
+  assert.equal(cb.state, "stopped", "3 hook bloccati consecutivi = stopped");
+  assert.deepEqual(tipi(), ["steer", "constrain", "trip"]);
+  assert.match(eventi[2][1], /3 errori consecutivi.*gate: git push vietato/);
+  const { cb: cb2 } = nuovoBreaker();
+  registraHookBloccato(cb2, { type: "hook", blocked: true });
+  cb2.registraToolResult(true);
+  registraHookBloccato(cb2, { type: "hook", blocked: true });
+  assert.equal(cb2.state, "stopped", "Hook bloccati e errori tool condividono il contatore");
+}
+
+// 10d. End-to-end: hook_response con exit 2 nello stream Claude produce il TRIP
+{
+  const hookBlock = JSON.stringify({ type: "system", subtype: "hook_response", hook_name: "PreToolUse", exit_code: 2, stderr: "gate bloccato" });
+  const script = `const line = ${JSON.stringify(hookBlock)}; for (let i = 0; i < 3; i++) console.log(line); setInterval(() => {}, 1000);`;
+  const rHook = spawnSync(process.execPath, [
+    runnerScript, "--task", "T-HOOK", "--coord", coordDir, "--agent", "claude", "--", process.execPath, "-e", script,
+  ], { cwd: testDir, encoding: "utf8", timeout: 20000 });
+  assert.equal(rHook.status, 1, rHook.stderr);
+  assert.match(rHook.stderr, /STEERING[\s\S]*CONSTRAINED[\s\S]*TRIP: Raggiunto limite di 3 errori consecutivi dei tool \(gate bloccato/);
+}
 
 // Helper di ambiente e cwd
 {
@@ -631,11 +717,41 @@ for (const [provider, , records] of fixtures) {
     assert.deepEqual(args.slice(-2), ["--resume", "session-claude"]);
     assert.deepEqual(settings.allow, [...claude.ALLOW_READ_ONLY]);
   } else if (provider === "codex") {
-    assert.deepEqual(args, ["exec", "--json", "--sandbox", "read-only", "resume", "session-codex", "-"]);
+    assert.deepEqual(args, ["exec", "--json", "--sandbox", "read-only", "--skip-git-repo-check", "resume", "session-codex", "-"]);
   } else {
     assert.deepEqual(args.slice(-4), ["--conversation", "session-agy", "--mode", "plan"]);
     const raw = readFileSync(join(coordDir, "logs", "T-SESSION-agy.jsonl"), "utf8");
     assert.deepEqual(JSON.parse(raw.trimEnd().split("\n").at(-1)), agyInit);
+  }
+
+  // I flag provider arrivano all'eseguibile reale e il log riporta lo stesso comando.
+  const flagPerProvider = {
+    claude: ["--effort", "max", "--max-budget-usd", "3", "--fallback-model", "sonnet", "--json-schema", schemaFile],
+    codex: ["--output-schema", schemaFile, "--ephemeral", "--thread-source", "vibe-runner"],
+    agy: ["--effort", "low", "--print-timeout", "90s", "--json-schema", schemaFile],
+  }[provider];
+  const taskFlags = `T-FLAGS-${provider}`;
+  const conFlag = spawnSync(process.execPath, [
+    runnerScript, "--task", taskFlags, "--coord", coordDir, "--agent", provider, "--prompt-file", promptTestFile, ...flagPerProvider,
+  ], fixtureOptions);
+  assert.equal(conFlag.status, 0, conFlag.stderr);
+  const fixtureFlags = JSON.parse(conFlag.stdout.match(/^FIXTURE (.+)$/m)[1]);
+  assert.equal(fixtureFlags.input, "testo prompt da file");
+  const argsFlags = fixtureFlags.args.join(" ");
+  if (provider === "claude") {
+    assert.ok(argsFlags.includes(`--max-budget-usd 3 --fallback-model sonnet --effort max --json-schema ${schemaCompatto}`), argsFlags);
+  } else if (provider === "codex") {
+    assert.ok(argsFlags.includes(`--output-schema ${schemaFile} --thread-source vibe-runner --ephemeral`), argsFlags);
+  } else {
+    assert.ok(argsFlags.includes(`--effort low --print-timeout 90s --json-schema ${schemaCompatto}`), argsFlags);
+  }
+  const logFlags = readFileSync(join(coordDir, "logs", `${taskFlags}.log`), "utf8");
+  const comandoLog = logFlags.match(/^Comando: (.+?)(?: \(da file prompt: .*\))?$/m)[1];
+  if (provider !== "codex") {
+    // codex aggiunge --skip-git-repo-check solo a runtime (dipende dal cwd): per gli altri il log coincide.
+    assert.equal(comandoLog, `${provider} ${fixtureFlags.args.join(" ")}`);
+  } else {
+    assert.equal(comandoLog.replace(" --skip-git-repo-check", ""), `codex ${fixtureFlags.args.join(" ").replace(" --skip-git-repo-check", "")}`);
   }
 }
 
