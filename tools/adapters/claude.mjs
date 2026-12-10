@@ -52,6 +52,20 @@ function mergeUnici(base, extra) {
   return out;
 }
 
+/**
+ * Valore di `--permission-mode` (P2): `plan` per read-only, `acceptEdits` altrimenti;
+ * con `autoMode: true` diventa `auto`, ammesso solo fuori da read-only e senza override del Direttore
+ * (in quei casi è un errore esplicito, non un flag scartato in silenzio).
+ */
+export function modalitaPermessi(profile, { directorOverride = false, autoMode = false } = {}) {
+  if (autoMode === true) {
+    if (profile === "read-only") throw new Error("autoMode non è ammesso con il profilo read-only");
+    if (directorOverride === true) throw new Error("autoMode è incompatibile con l'override del Direttore");
+    return "auto";
+  }
+  return profile === "read-only" ? "plan" : "acceptEdits";
+}
+
 /** Cartella del Claude Mod (plugin) caricato nei dispatch con `--plugin-dir`. */
 export const CLAUDE_MOD_DIR = fileURLToPath(new URL("../claude-mod", import.meta.url));
 
@@ -69,14 +83,14 @@ export function allowlistPerProfilo(profile) {
  * Con `--permission-prompts none` ogni richiesta fuori allowlist diventa un deny deterministico
  * invece di lasciare il dispatch `-p` in attesa di un host inesistente.
  */
-export function argomentiPermessiClaude(profile, { directorOverride = false, pluginDir = CLAUDE_MOD_DIR } = {}) {
+export function argomentiPermessiClaude(profile, { directorOverride = false, pluginDir = CLAUDE_MOD_DIR, autoMode = false } = {}) {
   const args = [];
   if (directorOverride === true) {
     args.push("--dangerously-skip-permissions");
   } else {
     const allow = allowlistPerProfilo(profile);
     args.push(
-      "--permission-mode", profile === "read-only" ? "plan" : "acceptEdits",
+      "--permission-mode", modalitaPermessi(profile, { directorOverride, autoMode }),
       "--permission-prompts", "none",
       "--allowedTools", ...allow,
       "--disallowedTools", ...DENY_GUARDRAILS,
@@ -156,6 +170,32 @@ export function argomentiP1Claude({
 }
 
 /**
+ * Flag P2 (isolamento MCP, sessioni effimere). Opt-in come i P1: senza opzioni l'array è vuoto.
+ * - `strictMcpConfig: true` richiede `mcpConfig` e produce `--strict-mcp-config --mcp-config <path>`;
+ *   `mcpConfig` da solo produce solo `--mcp-config <path>`.
+ * - `noSessionPersistence: true` → `--no-session-persistence`; incompatibile con `resumeId`/`forkSession`.
+ */
+export function argomentiP2Claude({ resumeId, forkSession, strictMcpConfig, mcpConfig, noSessionPersistence } = {}) {
+  const args = [];
+  if (mcpConfig !== undefined && mcpConfig !== null) {
+    if (typeof mcpConfig !== "string" || !mcpConfig.trim() || /[\r\n\0]/.test(mcpConfig) || mcpConfig.trim().startsWith("-")) {
+      throw new Error(`mcpConfig non valido: ${mcpConfig}`);
+    }
+  }
+  if (strictMcpConfig === true) {
+    if (mcpConfig === undefined || mcpConfig === null) throw new Error("strictMcpConfig richiede mcpConfig (percorso della configurazione MCP)");
+    args.push("--strict-mcp-config");
+  }
+  if (mcpConfig !== undefined && mcpConfig !== null) args.push("--mcp-config", mcpConfig.trim());
+  if (noSessionPersistence === true) {
+    if (resumeId) throw new Error("noSessionPersistence è incompatibile con resumeId (--resume)");
+    if (forkSession === true) throw new Error("noSessionPersistence è incompatibile con forkSession");
+    args.push("--no-session-persistence");
+  }
+  return args;
+}
+
+/**
  * Comando `claude -p` per un dispatch.
  *
  * - `nativeCli: true` (dispatch reale dal runner) attiva per default i permessi via CLI e `--plugin-dir`.
@@ -164,22 +204,31 @@ export function argomentiP1Claude({
  * - Opzioni P1 (tutte opt-in, vedi `argomentiP1Claude`): `maxBudgetUsd`, `fallbackModel`, `effort`,
  *   `jsonSchema`, `includeHookEvents`, `forwardSubagentText`, `excludeDynamicSystemPromptSections`,
  *   `sessionId`, `forkSession` (con `resumeId`), `restricted` (solo `read-only`).
+ * - Opzioni P2 (opt-in): `autoMode` (`--permission-mode auto`, non read-only né override),
+ *   `strictMcpConfig` + `mcpConfig`, `noSessionPersistence` (vedi `argomentiP2Claude`).
  * `--model` e `--resume` restano sempre in coda.
  */
 export function buildCommand({
   prompt = "", profile = "workspace-write", model, resumeId, directorOverride,
   nativeCli = false, permessiCli = nativeCli === true, pluginDir = CLAUDE_MOD_DIR,
+  autoMode, strictMcpConfig, mcpConfig, noSessionPersistence,
   ...opzioniP1
 }) {
+  const override = directorOverride === true;
+  // Validato prima di tutto: con override il ramo permessi non passa da modalitaPermessi.
+  const permissionMode = modalitaPermessi(profile, { directorOverride: override, autoMode });
   const args = ["-p", "--output-format", "stream-json", "--verbose"];
   if (permessiCli === true) {
-    args.push(...argomentiPermessiClaude(profile, { directorOverride: directorOverride === true, pluginDir }));
-  } else if (directorOverride === true) {
+    args.push(...argomentiPermessiClaude(profile, { directorOverride: override, pluginDir, autoMode }));
+  } else if (override) {
     args.push("--dangerously-skip-permissions");
   } else {
-    args.push("--permission-mode", profile === "read-only" ? "plan" : "acceptEdits");
+    args.push("--permission-mode", permissionMode);
   }
-  args.push(...argomentiP1Claude({ ...opzioniP1, profile, directorOverride: directorOverride === true, resumeId }));
+  args.push(...argomentiP1Claude({ ...opzioniP1, profile, directorOverride: override, resumeId }));
+  args.push(...argomentiP2Claude({
+    resumeId, forkSession: opzioniP1.forkSession, strictMcpConfig, mcpConfig, noSessionPersistence,
+  }));
   if (model) args.push("--model", model);
   if (resumeId) args.push("--resume", resumeId);
   return { exe: "claude", args, stdinText: prompt };

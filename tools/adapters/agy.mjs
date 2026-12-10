@@ -10,6 +10,8 @@ const DEFAULT_QUOTA_BANNER_SCRIPT = resolve(__dirname, "..", "agy-quota-banner.m
 
 const AGY_PRE_TOOL_MATCHER = "run_command|write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_workflow|swarm";
 const AGY_POST_TOOL_MATCHER = "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content";
+const AGY_REDACT_POST_TOOL_MATCHER = "run_command|read_file|view_file|grep_search|search_web|command_status|read_url_content|call_mcp_tool|read_resource";
+const AGY_INPUT_FORMATS = new Set(["text", "stream-json"]);
 
 function normalizzaPercorsoComando(scriptPath) {
   return String(scriptPath).replace(/\\/g, "/");
@@ -106,6 +108,29 @@ export function assicuraGuardrailAgy(cwd, options = {}) {
 
   config["protocollo-multi-agente"] = proto;
 
+  const hasRedactionInProto = postList.some(entry =>
+    Array.isArray(entry?.hooks) && entry.hooks.some(h => typeof h?.command === "string" && h.command.includes("agy-gate.mjs"))
+  );
+  if (!hasRedactionInProto) {
+    const redactHook = config["protocollo-multi-agente-redazione"] &&
+      typeof config["protocollo-multi-agente-redazione"] === "object" &&
+      !Array.isArray(config["protocollo-multi-agente-redazione"])
+      ? { ...config["protocollo-multi-agente-redazione"] }
+      : {};
+    const redactPostList = Array.isArray(redactHook.PostToolUse) ? [...redactHook.PostToolUse] : [];
+    const haRedazione = redactPostList.some(entry =>
+      Array.isArray(entry?.hooks) && entry.hooks.some(h => typeof h?.command === "string" && h.command.includes("agy-gate.mjs"))
+    );
+    if (!haRedazione) {
+      redactPostList.push({
+        matcher: AGY_REDACT_POST_TOOL_MATCHER,
+        hooks: [{ type: "command", command: `${gateCmd} --event PostToolUse`, timeout: 10 }],
+      });
+    }
+    redactHook.PostToolUse = redactPostList;
+    config["protocollo-multi-agente-redazione"] = redactHook;
+  }
+
   const updated = JSON.stringify(config, null, 2) + "\n";
   if (raw !== updated) {
     mkdirSync(dir, { recursive: true });
@@ -130,11 +155,20 @@ export function buildCommand({
   printTimeout,
   jsonSchema,
   autoMode = false,
+  remoteAgent = false,
+  project,
+  inputFormat,
 } = {}) {
   const usaStdin = Boolean(nativeCli && prompt);
+  const formatoInput = inputFormat !== undefined && inputFormat !== null ? String(inputFormat).trim() : "";
+  if (formatoInput && !AGY_INPUT_FORMATS.has(formatoInput)) {
+    throw new Error(`inputFormat AGY non valido: "${formatoInput}". Valori ammessi: text, stream-json.`);
+  }
   const args = nativeCli
-    ? (usaStdin ? ["-p", "--input-format", "text"] : ["-p"])
-    : ["-p", prompt];
+    ? (usaStdin
+      ? ["-p", "--input-format", formatoInput || "text"]
+      : (formatoInput ? ["-p", "--input-format", formatoInput] : ["-p"]))
+    : (formatoInput ? ["-p", prompt, "--input-format", formatoInput] : ["-p", prompt]);
   args.push("--output-format", "stream-json");
   if (effort !== undefined && effort !== null && String(effort).trim() !== "") {
     args.push("--effort", String(effort).trim());
@@ -145,6 +179,12 @@ export function buildCommand({
   if (jsonSchema !== undefined && jsonSchema !== null) {
     const serialized = typeof jsonSchema === "string" ? jsonSchema.trim() : JSON.stringify(jsonSchema);
     if (serialized) args.push("--json-schema", serialized);
+  }
+  if (remoteAgent === true) {
+    args.push("--remote-agent");
+  }
+  if (project !== undefined && project !== null && String(project).trim() !== "") {
+    args.push("--project", String(project).trim());
   }
   // La CLI installata usa --conversation per riprendere una sessione specifica.
   if (resumeId) args.push(nativeCli ? "--conversation" : "-r", resumeId);

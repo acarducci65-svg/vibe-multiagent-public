@@ -6,6 +6,7 @@ import { createHmac } from "node:crypto";
 import { closeSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { valutaComandoCodex, estraiComandoDaPayload } from "../codex-gate.mjs";
 import { buildCommand, mappaSandboxCodex, assicuraGuardrailCodex } from "../adapters/codex.mjs";
@@ -121,6 +122,85 @@ assert.throws(() => buildCommand({ review: { base: "" }, prompt: "Controlla" }),
 assert.throws(() => buildCommand({ review: {} }), /review/);
 assert.throws(() => buildCommand({ review: { uncommitted: true }, resumeId: "sessione" }), /resume/);
 assert.throws(() => buildCommand({ ephemeral: true, resumeId: "sessione" }), /resume/);
+
+test("Codex fork conserva il prompt su stdin e accetta le opzioni del nuovo turno", () => {
+  for (const nativeCli of [false, true]) {
+    assert.deepEqual(buildCommand({
+      fork: true, resumeId: "sessione", nativeCli, prompt: "Nuovo turno",
+      profile: "read-only", model: "modello", threadSource: "vibe-dot", ephemeral: true,
+    }), {
+      exe: "codex",
+      args: ["exec", "--json", "--sandbox", "read-only", "--model", "modello",
+        "--thread-source", "vibe-dot", "--ephemeral", "fork", "sessione", "-"],
+      stdinText: "Nuovo turno",
+    });
+  }
+});
+
+test("Codex fork richiede resumeId ed esclude review", () => {
+  assert.throws(() => buildCommand({ fork: true }), /fork.*resumeId/);
+  assert.throws(() => buildCommand({
+    fork: true, resumeId: "sessione", review: { uncommitted: true },
+  }), /fork.*review/);
+});
+
+test("Codex approveForMe sostituisce la sandbox in workspace-write", () => {
+  assert.deepEqual(buildCommand({ approveForMe: true, profile: "workspace-write" }).args,
+    ["exec", "--json", "--approve-for-me", "-"]);
+  assert.deepEqual(buildCommand({ approveForMe: true, resumeId: "sessione" }).args,
+    ["exec", "--json", "--approve-for-me", "resume", "sessione", "-"]);
+  assert.deepEqual(buildCommand({ approveForMe: false }).args,
+    ["exec", "--json", "--sandbox", "workspace-write", "-"]);
+});
+
+test("Codex approveForMe rifiuta i profili diversi da workspace-write e la review", () => {
+  for (const profile of ["read-only", "host-tools", "sconosciuto"]) {
+    assert.throws(() => buildCommand({ approveForMe: true, profile }),
+      /approve-for-me.*workspace-write/);
+  }
+  assert.throws(() => buildCommand({ approveForMe: true, review: { uncommitted: true } }),
+    /approve-for-me.*review/);
+});
+
+const remote = "wss://codex.example.test";
+
+test("Codex remote omette sandbox e controllo Git anche fuori da un repository", () => {
+  const cwd = mkdtempSync(join(tmpdir(), "vibe-codex-remote-"));
+  try {
+    assert.deepEqual(buildCommand({ cwd, profile: "host-tools", remote }).args,
+      ["exec", "--json", "--remote", remote, "-"]);
+  } finally {
+    rmSync(cwd, { force: true, recursive: true });
+  }
+});
+
+test("Codex remote supporta avvio e resume con autenticazione opzionale", () => {
+  assert.deepEqual(buildCommand({ remote }).args, ["exec", "--json", "--remote", remote, "-"]);
+  assert.deepEqual(buildCommand({
+    remote, remoteAuthTokenEnv: "CODEX_REMOTE_TOKEN", resumeId: "sessione",
+    prompt: "Continua", model: "modello", outputLastMessage: "consegna locale.json",
+  }), {
+    exe: "codex",
+    args: ["exec", "--json", "--remote", remote, "--remote-auth-token-env", "CODEX_REMOTE_TOKEN",
+      "--model", "modello", "-o", "consegna locale.json", "resume", "sessione", "-"],
+    stdinText: "Continua",
+  });
+  assert.throws(() => buildCommand({ remoteAuthTokenEnv: "CODEX_REMOTE_TOKEN" }),
+    /remote-auth-token-env.*--remote/);
+});
+
+for (const [option, options] of [
+  ["outputSchema", { outputSchema: "schema.json" }],
+  ["ephemeral", { ephemeral: true }],
+  ["threadSource", { threadSource: "vibe-dot" }],
+  ["approveForMe", { approveForMe: true }],
+  ["fork", { fork: true, resumeId: "sessione" }],
+  ["review", { review: { uncommitted: true } }],
+]) {
+  test(`Codex remote rifiuta ${option}`, () => {
+    assert.throws(() => buildCommand({ remote, ...options }), new RegExp(`remote.*${option}`));
+  });
+}
 
 const dir = mkdtempSync(join(tmpdir(), "vibe-codex-gate-"));
 try {

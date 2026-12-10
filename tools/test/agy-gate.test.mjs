@@ -341,10 +341,186 @@ try {
     hooksObj["protocollo-multi-agente"].Stop.some((h) => h.command.includes("agy-gate.mjs") && h.command.includes("--event Stop")),
     "assicuraGuardrailAgy deve registrare anche l'hook Stop"
   );
-  stopChecks += 6;
+  assert.equal(
+    hooksObj["protocollo-multi-agente"].PostToolUse.length,
+    1,
+    "protocollo-multi-agente.PostToolUse deve mantenere una sola voce per compatibilità"
+  );
+  assert.ok(
+    hooksObj["protocollo-multi-agente-redazione"].PostToolUse.some(
+      (entry) => entry.matcher.includes("run_command") && entry.hooks.some((h) => h.command.includes("agy-gate.mjs") && h.command.includes("--event PostToolUse"))
+    ),
+    "assicuraGuardrailAgy deve registrare l'hook PostToolUse di redazione segreti"
+  );
+  stopChecks += 8;
 } finally {
   rmSync(stopTmpDir, { recursive: true, force: true });
 }
 
-console.log(`agy-gate: ${casi.length + 5 + malformati.length + stopChecks} collaudi superati`);
+// P2: collaudo PostToolUse (redazione segreti con overwriteResult), sidecar.json e nuovi flag agy.mjs
+const postToolGate = (payload, cliArgs = []) =>
+  JSON.parse(execFileSync(process.execPath, ["../agy-gate.mjs", ...cliArgs], {
+    cwd: __dirname,
+    encoding: "utf8",
+    input: typeof payload === "string" ? payload : JSON.stringify(payload),
+  }));
+
+let p2Checks = 0;
+
+// P2-1. Output normale lasciato intatto ({} senza overwriteResult)
+{
+  const rNormal = postToolGate({
+    hookEventName: "PostToolUse",
+    toolCall: { id: "t1", name: "run_command", args: { CommandLine: "npm test" } },
+    toolResult: "npm test\nAll 42 tests passed in 1.2s",
+  });
+  assert.deepEqual(rNormal, {}, "Output normale deve restituire {} senza overwriteResult");
+  p2Checks++;
+
+  const rNoFalsePositive = postToolGate({
+    hookEventName: "PostToolUse",
+    toolCall: { id: "t2", name: "run_command", args: { CommandLine: "echo info" } },
+    toolResult: "The bearer of news checked task-1234567890abcdef and sk-doc",
+  });
+  assert.deepEqual(rNoFalsePositive, {}, "Nessun falso positivo su stringhe simili a prefissi");
+  p2Checks++;
+}
+
+// P2-2. Redazione segreti comuni (sk-ant-, sk-, ghp_, AIza, Bearer) con strict protojson { overwriteResult }
+{
+  const segreti = [
+    ["ANTHROPIC_API_KEY=sk-ant-api03-testFakeToken00001", "sk-ant-api03-testFakeToken00001", "[REDACTED:ANTHROPIC_KEY]"],
+    ["OPENAI_API_KEY=sk-proj-testFakeOpenAi00001", "sk-proj-testFakeOpenAi00001", "[REDACTED:OPENAI_KEY]"],
+    ["LEGACY_KEY=sk-testFakeLegacyKey0001", "sk-testFakeLegacyKey0001", "[REDACTED:OPENAI_KEY]"],
+    ["GITHUB_TOKEN=ghp_testFakeGithubToken00001", "ghp_testFakeGithubToken00001", "[REDACTED:GITHUB_TOKEN]"],
+    ["GOOGLE_API_KEY=AIzaSyTestFakeGoogleKey00001", "AIzaSyTestFakeGoogleKey00001", "[REDACTED:GOOGLE_API_KEY]"],
+    ["Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.fakePayload00001.fakeSig==", "eyJhbGciOiJIUzI1NiJ9.fakePayload00001.fakeSig==", "Bearer [REDACTED:BEARER_TOKEN]"],
+  ];
+
+  for (const [sample, rawSecret, expectedTag] of segreti) {
+    const res = postToolGate({
+      hookEventName: "PostToolUse",
+      toolCall: { id: "t-sec", name: "run_command", args: { CommandLine: "env" } },
+      toolResult: sample,
+    });
+    assert.deepEqual(Object.keys(res), ["overwriteResult"], `PostToolUse deve emettere solo overwriteResult per ${expectedTag}`);
+    assert.ok(!res.overwriteResult.includes(rawSecret), `Il segreto ${expectedTag} non deve apparire in overwriteResult`);
+    assert.ok(res.overwriteResult.includes(expectedTag), `overwriteResult deve contenere ${expectedTag}`);
+    p2Checks++;
+  }
+
+  // Redazione multipla nello stesso output + CLI --event PostToolUse con oggetto stdout/stderr
+  const multi = postToolGate(
+    {
+      toolCall: { id: "t-multi", name: "run_command", args: { CommandLine: "env" } },
+      toolResult: {
+        stdout: "A=sk-ant-api03-testFakeToken00001\nB=ghp_testFakeGithubToken00001",
+        stderr: "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.fakePayload00001.fakeSig==\nG=AIzaSyTestFakeGoogleKey00001",
+      },
+    },
+    ["--event", "PostToolUse"]
+  );
+  assert.deepEqual(Object.keys(multi), ["overwriteResult"]);
+  assert.ok(!multi.overwriteResult.includes("testFakeToken00001"));
+  assert.ok(!multi.overwriteResult.includes("testFakeGithubToken00001"));
+  assert.ok(!multi.overwriteResult.includes("fakePayload00001"));
+  assert.ok(!multi.overwriteResult.includes("TestFakeGoogleKey00001"));
+  assert.match(multi.overwriteResult, /\[REDACTED:ANTHROPIC_KEY\]/);
+  assert.match(multi.overwriteResult, /\[REDACTED:GITHUB_TOKEN\]/);
+  assert.match(multi.overwriteResult, /Bearer \[REDACTED:BEARER_TOKEN\]/);
+  assert.match(multi.overwriteResult, /\[REDACTED:GOOGLE_API_KEY\]/);
+  p2Checks++;
+
+  // Redazione dal campo error ufficiale del payload PostToolUse
+  const fromErr = postToolGate(
+    {
+      toolCall: { id: "t-err", name: "run_command", args: { CommandLine: "curl ..." } },
+      error: "HTTP 401 Authorization: Bearer eyJhbGciOiJIUzI1NiJ9.fakePayload00001.fakeSig==",
+    },
+    ["--event", "PostToolUse"]
+  );
+  assert.equal(fromErr.overwriteResult, "HTTP 401 Authorization: Bearer [REDACTED:BEARER_TOKEN]");
+  p2Checks++;
+
+  // Fail-open su --event PostToolUse con JSON malformato
+  const badPost = postToolGate("{malformato", ["--event", "PostToolUse"]);
+  assert.deepEqual(badPost, {}, "PostToolUse malformato deve fare fail-open con {}");
+  p2Checks++;
+}
+
+// P2-3. Verifica template hooks.json.template e sidecars/sidecar.json
+{
+  const tplPath = resolve(__dirname, "..", "..", "templates", "hooks.json.template");
+  const tplObj = JSON.parse(readFileSync(tplPath, "utf8"));
+  assert.ok(
+    tplObj["protocollo-multi-agente"].PostToolUse.some(
+      (entry) => entry.matcher.includes("run_command") && entry.hooks.some((h) => h.command.includes("agy-gate.mjs") && h.command.includes("--event PostToolUse"))
+    ),
+    "templates/hooks.json.template deve registrare PostToolUse per agy-gate.mjs --event PostToolUse"
+  );
+  p2Checks++;
+
+  const sidecarPath = resolve(__dirname, "..", "..", "sidecars", "sidecar.json");
+  const sidecarObj = JSON.parse(readFileSync(sidecarPath, "utf8"));
+  assert.equal(sidecarObj.enabled, false, "sidecar.json deve essere opzionale (enabled: false di default)");
+  assert.equal(sidecarObj.command, "node");
+  assert.ok(Array.isArray(sidecarObj.args) && sidecarObj.args.some((a) => a.includes("telemetry.mjs")) && sidecarObj.args.includes("--watch"));
+  assert.equal(sidecarObj.restart_policy, "on-failure");
+  assert.ok(Array.isArray(sidecarObj.agent_permissions?.workspace_uris) && sidecarObj.agent_permissions.workspace_uris.includes("${workspace}"));
+  assert.ok(Array.isArray(sidecarObj.agent_permissions?.access_grants) && sidecarObj.agent_permissions.access_grants.length > 0);
+  assert.ok(sidecarObj.agent_permissions.access_grants.every((g) => !g.includes("*")), "access_grants non deve contenere wildcard");
+  p2Checks++;
+}
+
+// P2-4. Nuovi flag opt-in agy.mjs: remoteAgent, project, inputFormat
+{
+  const cmdAll = buildAgyCommand({
+    prompt: '{"type":"user","content":"ciao"}',
+    profile: "workspace-write",
+    nativeCli: true,
+    autoMode: true,
+    remoteAgent: true,
+    project: "my-cloud-proj",
+    inputFormat: "stream-json",
+  });
+  assert.equal(cmdAll.exe, "agy");
+  assert.equal(cmdAll.stdinText, '{"type":"user","content":"ciao"}');
+  assert.deepEqual(cmdAll.args, [
+    "-p", "--input-format", "stream-json", "--output-format", "stream-json",
+    "--remote-agent", "--project", "my-cloud-proj", "--mode", "auto",
+  ]);
+  assert.equal(cmdAll.args.filter((a) => a === "--input-format").length, 1, "--input-format non deve duplicarsi");
+  p2Checks++;
+
+  const cmdStrictOptIn = buildAgyCommand({
+    prompt: "p",
+    nativeCli: true,
+    remoteAgent: "true",
+    project: "   ",
+  });
+  assert.ok(!cmdStrictOptIn.args.includes("--remote-agent"), "remoteAgent richiede boolean true stretto");
+  assert.ok(!cmdStrictOptIn.args.includes("--project"), "project vuoto non deve emettere --project");
+  assert.deepEqual(cmdStrictOptIn.args.slice(0, 3), ["-p", "--input-format", "text"]);
+  p2Checks++;
+
+  const cmdNoPromptFormat = buildAgyCommand({ nativeCli: true, inputFormat: "text" });
+  assert.equal("stdinText" in cmdNoPromptFormat, false);
+  assert.deepEqual(cmdNoPromptFormat.args, ["-p", "--input-format", "text", "--output-format", "stream-json", "--mode", "accept-edits"]);
+  p2Checks++;
+
+  const cmdNonNativeFormat = buildAgyCommand({ prompt: "p", inputFormat: "stream-json", remoteAgent: true, project: "p-1" });
+  assert.deepEqual(cmdNonNativeFormat.args, [
+    "-p", "p", "--input-format", "stream-json", "--output-format", "stream-json", "--remote-agent", "--project", "p-1",
+  ]);
+  p2Checks++;
+
+  assert.throws(
+    () => buildAgyCommand({ prompt: "p", inputFormat: "xml" }),
+    /inputFormat AGY non valido/,
+    "inputFormat non ammesso deve lanciare errore"
+  );
+  p2Checks++;
+}
+
+console.log(`agy-gate: ${casi.length + 5 + malformati.length + stopChecks + p2Checks} collaudi superati`);
 

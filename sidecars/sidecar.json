@@ -1,0 +1,29 @@
+{
+  "display_name": "Vibe Multiagent Telemetry & Mailbox Watcher",
+  "description": "Sidecar opzionale AGY 2.0 per il watch in background di telemetria (.coord/state.json) e mailbox FIPA-lite (.coord/mail/). Disabilitato di default; attivare impostando enabled: true dopo aver sostituito ${workspace} con il percorso assoluto del repository.",
+  "enabled": false,
+  "command": "node",
+  "args": [
+    "${workspace}/.agents/skills/vibe-multiagent/tools/telemetry.mjs",
+    "--coord",
+    "${workspace}/.coord",
+    "--watch"
+  ],
+  "restart_policy": "on-failure",
+  "env": {
+    "DIR_COORD": ".coord",
+    "VIBE_CLAUDE_AGENTS": "0"
+  },
+  "agent_permissions": {
+    "workspace_uris": [
+      "${workspace}"
+    ],
+    "access_grants": [
+      "command(node .agents/skills/vibe-multiagent/tools/telemetry.mjs)",
+      "read_file(${workspace}/.coord)",
+      "write_file(${workspace}/.coord/state.json)",
+      "write_file(${workspace}/.coord/state.js)",
+      "write_file(${workspace}/.coord/mail)"
+    ]
+  }
+}

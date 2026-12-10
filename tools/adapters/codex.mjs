@@ -114,23 +114,50 @@ function argomentiReview(review, prompt) {
 export function buildCommand({
   prompt = "", profile = "workspace-write", model, resumeId, nativeCli = false,
   cwd, outputSchema, outputLastMessage, threadSource, review, ephemeral = false,
+  fork = false, approveForMe = false, remote, remoteAuthTokenEnv,
 }) {
-  if (resumeId && (review !== undefined || ephemeral)) {
+  if (remote) {
+    // Codex CLI 0.171.0 accepts a subset of exec options for remote turns.
+    const incompatibile = Object.entries({
+      outputSchema, ephemeral, threadSource, approveForMe, fork, review: review !== undefined,
+    }).find(([, enabled]) => enabled);
+    if (incompatibile) {
+      throw new Error(`--remote incompatibile con ${incompatibile[0]}`);
+    }
+  } else if (remoteAuthTokenEnv) {
+    throw new Error("--remote-auth-token-env richiede --remote");
+  }
+  if (fork && review !== undefined) throw new Error("fork incompatibile con review");
+  if (fork && !resumeId) throw new Error("fork richiede resumeId");
+  if (approveForMe && profile !== "workspace-write") {
+    throw new Error("--approve-for-me richiede il profilo workspace-write");
+  }
+  if (approveForMe && review !== undefined) {
+    throw new Error("--approve-for-me incompatibile con review in sola lettura");
+  }
+  if (resumeId && !fork && (review !== undefined || ephemeral)) {
     throw new Error("resume incompatibile con review o ephemeral");
   }
   const reviewArgs = review === undefined ? null : argomentiReview(review, prompt);
   const args = ["exec"];
-  const sandbox = reviewArgs ? "read-only" : mappaSandboxCodex(profile);
-  // La CLI installata legge --sandbox dal comando exec, prima del sottocomando resume.
-  if (resumeId && !nativeCli) args.push("resume", resumeId);
-  args.push("--json", "--sandbox", sandbox);
+  const resumeLegacy = resumeId && !fork && !nativeCli && !remote && !approveForMe;
+  if (resumeLegacy) args.push("resume", resumeId);
+  args.push("--json");
+  if (remote) {
+    args.push("--remote", remote);
+    if (remoteAuthTokenEnv) args.push("--remote-auth-token-env", remoteAuthTokenEnv);
+  } else if (approveForMe) {
+    args.push("--approve-for-me");
+  } else {
+    args.push("--sandbox", reviewArgs ? "read-only" : mappaSandboxCodex(profile));
+  }
   if (model) args.push("--model", model);
-  if (cwd && fuoriDaGit(cwd)) args.push("--skip-git-repo-check");
+  if (!remote && cwd && fuoriDaGit(cwd)) args.push("--skip-git-repo-check");
   if (outputSchema) args.push("--output-schema", outputSchema);
   if (outputLastMessage) args.push("-o", outputLastMessage);
   if (threadSource) args.push("--thread-source", threadSource);
   if (ephemeral) args.push("--ephemeral");
-  if (resumeId && nativeCli) args.push("resume", resumeId);
+  if (resumeId && !resumeLegacy) args.push(fork ? "fork" : "resume", resumeId);
   args.push(...(reviewArgs ?? ["-"]));
   const stdinText = reviewArgs && reviewArgs.at(-1) !== "-" ? "" : prompt;
   return { exe: "codex", args, stdinText };

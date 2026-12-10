@@ -96,13 +96,65 @@ assert.ok(html.includes("ui/notifications/tool-result"), "La dashboard deve gest
 assert.ok(html.includes("e.source !== window.parent"), "I messaggi postMessage devono provenire solo dall'host padre");
 assert.ok(!/<script[^>]+src=["']https?:/i.test(html), "Nessuno script da CDN esterni");
 
-// Parità demo offline: strict appena demo/dashboard.html è stata risincronizzata col template v3.
+// P2: sezione Claude (costi da telemetry.claudeCosts, sessioni da telemetry.claudeFleet).
+for (const id of ["claudeTelemetry", "claudeCostsRuns", "claudeCostsSummary", "claudeCostsTasks", "claudeAgentsCount", "claudeAgentsList"]) {
+  assert.ok(html.includes(`id="${id}"`), `Container P2 mancante: ${id}`);
+}
+assert.ok(html.includes("renderClaudeTelemetry(data)"), "La sezione Claude deve essere renderizzata in aggiornaUI");
+const p2 = runInNewContext(`${mHelpers[1]}\n({ normalizzaCostiClaude, normalizzaFlottaClaude, htmlCostiClaude, htmlCostiTaskClaude, htmlAgentiClaude })`, {});
+
+// Degradazione graziosa: costi assenti/disattivati (null) e flotta assente.
+for (const assente of [undefined, null, "x", 42, []]) {
+  assert.equal(p2.normalizzaCostiClaude(assente), null, `claudeCosts=${JSON.stringify(assente)}`);
+  assert.equal(p2.normalizzaFlottaClaude(assente).sessions.length, 0);
+}
+assert.match(p2.htmlCostiClaude(null), /non disponibili/);
+assert.equal(p2.htmlCostiTaskClaude(null), "");
+assert.match(p2.htmlCostiClaude(p2.normalizzaCostiClaude({ runs: 0, costUsd: 0, usage: {}, perModel: {}, perTask: {} })), /Nessun dispatch/);
+assert.match(p2.htmlAgentiClaude(p2.normalizzaFlottaClaude({ ok: false, source: "disabled", sessions: [] })), /disattivato/);
+assert.match(p2.htmlAgentiClaude(p2.normalizzaFlottaClaude({ ok: false, source: "unavailable", sessions: [] })), /non disponibile/);
+
+// Forma reale di aggregaCostiClaude: totali, usage, perModel, perTask ordinato per costo.
+const costi = p2.normalizzaCostiClaude({
+  runs: 3, costUsd: 1.75, durationMs: 125000, numTurns: 9,
+  usage: { inputTokens: 1200, outputTokens: 34000, cacheReadInputTokens: 2500000 },
+  perModel: { "claude-opus-5-5": {}, "claude-sonnet-5-5": {} },
+  perTask: {
+    "T-001": { runs: 1, costUsd: 0.25, numTurns: 3, lastAt: "2026-12-10T09:00:00Z" },
+    "T-002": { runs: 2, costUsd: 1.5, numTurns: 6, lastAt: "2026-12-10T10:00:00Z" },
+    "T-rotto": "x",
+  },
+});
+assert.equal(costi.task.map((t) => t.taskId).join(","), "T-002,T-001", "perTask ordinato per costo, voci non oggetto scartate");
+const kpi = p2.htmlCostiClaude(costi);
+for (const atteso of ["$1.75", "2m 5s", "1.2k / 34.0k", "2.5M", "claude-opus-5-5"]) assert.ok(kpi.includes(atteso), `KPI mancante: ${atteso}`);
+assert.ok(p2.htmlCostiTaskClaude(costi).includes("$0.2500"), "costi sotto 1$ con 4 decimali");
+// valori non numerici non producono NaN
+const sporco = p2.normalizzaCostiClaude({ runs: "3", costUsd: "1", durationMs: NaN, usage: "x", perTask: { A: { costUsd: Infinity } } });
+assert.ok(!/NaN|Infinity/.test(p2.htmlCostiTaskClaude(sporco)) && sporco.runs === 0);
+
+const flotta = p2.normalizzaFlottaClaude({ ok: true, source: "cli", sessions: [{ sessionId: "abcdef1234567890", name: "dispatch T-1", kind: "background", status: "running", startedAt: "2026-12-10T09:00:00Z" }, null, 7] });
+assert.equal(flotta.sessions.length, 1);
+assert.ok(p2.htmlAgentiClaude(flotta).includes("dispatch T-1"));
+assert.equal(p2.normalizzaFlottaClaude([{ name: "a" }]).sessions.length, 1, "accetta anche un array nudo");
+
+// XSS: chiavi di task, nomi modello e campi agente sempre escapati.
+const htmlCosti = p2.htmlCostiClaude(p2.normalizzaCostiClaude({ runs: 1, costUsd: 1, perModel: { [xss]: {} }, perTask: { [xss]: { runs: 1, costUsd: 1, lastAt: xss } } }))
+  + p2.htmlCostiTaskClaude(p2.normalizzaCostiClaude({ runs: 1, perTask: { [xss]: { runs: 1, costUsd: 1, lastAt: xss } } }));
+const htmlAgenti = p2.htmlAgentiClaude(p2.normalizzaFlottaClaude({ ok: true, sessions: [{ sessionId: xss, name: xss, kind: xss, status: xss, cwd: xss, startedAt: xss }] }));
+for (const out of [htmlCosti, htmlAgenti]) {
+  assert.ok(!out.includes("<img"), "Payload HTML non deve sopravvivere all'escape (P2)");
+  assert.ok(out.includes("&lt;img"), "Payload deve risultare escapato (P2)");
+}
+console.log("dashboard: collaudi P2 (costi e agenti Claude, XSS) superati con successo");
+
+// Parità demo offline: strict appena demo/dashboard.html è stata risincronizzata col template P2.
 const demo = readFileSync(join(__dirname, "../../demo/dashboard.html"), "utf8");
-if (demo.includes('id="sessionsWorktrees"')) {
+if (demo.includes('id="claudeTelemetry"')) {
   assert.equal(demo, html);
 } else {
   assert.ok(!/onclick\s*=/i.test(demo) && demo.includes("STATI_CSS"), "La demo deve mantenere i presidi di sicurezza");
-  console.warn("dashboard: AVVISO demo/dashboard.html non ancora risincronizzata col template v3.0 (copiare templates/dashboard.html.template)");
+  console.warn("dashboard: AVVISO demo/dashboard.html non ancora risincronizzata col template P2 (copiare templates/dashboard.html.template)");
 }
 
 console.log("dashboard: collaudi v3.0 (sessioni/worktree, XSS, MCP App) superati con successo");

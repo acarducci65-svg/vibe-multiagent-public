@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-// Hook PreToolUse / Stop di Antigravity: guardrail meccanico per agenti cooperativi.
+// Hook PreToolUse / PostToolUse / Stop di Antigravity: guardrail meccanico per agenti cooperativi.
 // - PreToolUse: previene disattenzioni del modello (push, deploy, migrazioni non autorizzate, o self-coding non autorizzato).
+// - PostToolUse: redige automaticamente token/segreti comuni dall'output dei tool tramite overwriteResult (AGY 2.0), lasciando intatti gli output normali.
 // - Stop: verifica stato minimo del task IN CORSO con guardia anti-loop su continuationActive.
 // NOTA DI SICUREZZA: è un presidio per mantenere il protocollo di cantiere ordinato,
 // non un perimetro impenetrabile di sandbox contro codice malevolo intenzionale.
@@ -12,8 +13,11 @@ for await (const c of process.stdin) grezzo += c;
 const esci = (decision, reason) => { process.stdout.write(JSON.stringify({ decision, reason })); process.exit(0); };
 
 const idxEvent = process.argv.indexOf("--event");
-const cliEvent = idxEvent !== -1 ? (process.argv[idxEvent + 1] ?? "") : (process.argv.includes("--stop") ? "Stop" : "");
+const cliEvent = idxEvent !== -1
+  ? (process.argv[idxEvent + 1] ?? "")
+  : (process.argv.includes("--stop") ? "Stop" : (process.argv.includes("--post-tool-use") ? "PostToolUse" : ""));
 const isCliStop = /^stop$/i.test(String(cliEvent).trim());
+const isCliPostToolUse = /^post[-_]?tool[-_]?use$/i.test(String(cliEvent).trim());
 const idxCoord = process.argv.indexOf("--coord");
 const cliCoord = idxCoord !== -1 && process.argv[idxCoord + 1] ? process.argv[idxCoord + 1].trim() : "";
 
@@ -23,6 +27,10 @@ try {
 } catch {
   if (isCliStop) {
     esci("allow", "");
+  }
+  if (isCliPostToolUse) {
+    process.stdout.write("{}");
+    process.exit(0);
   }
   // S-2 fix: fail-closed per preservare la sicurezza meccanica contro payload corrotti o anomalie di input
   esci("deny", "Guardrail Antigravity: input JSON non valido o mancante. Richiesta bloccata in sicurezza (fail-closed).");
@@ -153,10 +161,105 @@ function valutaStopHook(payload, roots, coordOpt) {
   esci("allow", "");
 }
 
+const PATTERN_SEGRETI = [
+  [/-----BEGIN (?:[A-Z0-9 ]+ )?PRIVATE KEY-----[\s\S]*?-----END (?:[A-Z0-9 ]+ )?PRIVATE KEY-----/g, "[REDACTED:PRIVATE_KEY]"],
+  [/(?<![A-Za-z0-9_-])sk-ant-[A-Za-z0-9_-]{8,}/g, "[REDACTED:ANTHROPIC_KEY]"],
+  [/(?<![A-Za-z0-9_-])sk-(?:proj-|svcacct-|live-|test-)?[A-Za-z0-9_-]{12,}/g, "[REDACTED:OPENAI_KEY]"],
+  [/(?<![A-Za-z0-9_-])(?:gh[pousr]_[A-Za-z0-9]{12,}|github_pat_[A-Za-z0-9_]{16,})/g, "[REDACTED:GITHUB_TOKEN]"],
+  [/(?<![A-Za-z0-9_-])AIza[0-9A-Za-z_-]{16,}/g, "[REDACTED:GOOGLE_API_KEY]"],
+  [/(?<![A-Za-z0-9_-])AKIA[0-9A-Z]{16}(?![A-Za-z0-9_-])/g, "[REDACTED:AWS_ACCESS_KEY]"],
+  [/(?<![A-Za-z0-9_-])xox[baprs]-[0-9A-Za-z-]{10,}/g, "[REDACTED:SLACK_TOKEN]"],
+  [/\b(Bearer[ \t]+)(?!\[REDACTED\b)[A-Za-z0-9._~+/=-]{12,}/gi, "$1[REDACTED:BEARER_TOKEN]"],
+];
+
+function redigiSegreti(testo) {
+  if (typeof testo !== "string" || testo.length === 0) {
+    return { redatto: false, testo: "" };
+  }
+  let corrente = testo;
+  for (const [re, sostituzione] of PATTERN_SEGRETI) {
+    corrente = corrente.replace(re, sostituzione);
+  }
+  return { redatto: corrente !== testo, testo: corrente };
+}
+
+function estraiStringaDaValore(val) {
+  if (typeof val === "string") return val;
+  if (!val || typeof val !== "object") return "";
+  if (typeof val.output === "string" && val.output.length > 0) return val.output;
+  if (typeof val.stdout === "string" || typeof val.stderr === "string") {
+    const parti = [];
+    if (typeof val.stdout === "string" && val.stdout.length > 0) parti.push(val.stdout);
+    if (typeof val.stderr === "string" && val.stderr.length > 0) parti.push(val.stderr);
+    if (parti.length > 0) return parti.join("\n");
+  }
+  if (typeof val.content === "string" && val.content.length > 0) return val.content;
+  if (typeof val.text === "string" && val.text.length > 0) return val.text;
+  if (typeof val.result === "string" && val.result.length > 0) return val.result;
+  if (typeof val.error === "string" && val.error.length > 0) return val.error;
+  try {
+    return JSON.stringify(val);
+  } catch {
+    return "";
+  }
+}
+
+function estraiTestoOutputTool(payload) {
+  if (!payload || typeof payload !== "object" || Array.isArray(payload)) return "";
+  const candidati = [
+    payload.toolResult,
+    payload.result,
+    payload.output,
+    payload.toolResponse,
+    payload.response,
+    payload.toolOutput,
+  ];
+  for (const val of candidati) {
+    const estratto = estraiStringaDaValore(val);
+    if (estratto.length > 0) return estratto;
+  }
+  if (typeof payload.stdout === "string" || typeof payload.stderr === "string") {
+    const parti = [];
+    if (typeof payload.stdout === "string" && payload.stdout.length > 0) parti.push(payload.stdout);
+    if (typeof payload.stderr === "string" && payload.stderr.length > 0) parti.push(payload.stderr);
+    if (parti.length > 0) return parti.join("\n");
+  }
+  if (typeof payload.error === "string" && payload.error.length > 0) {
+    return payload.error;
+  }
+  return "";
+}
+
+function valutaPostToolUseHook(payload) {
+  const testo = estraiTestoOutputTool(payload);
+  const esito = redigiSegreti(testo);
+  if (esito.redatto) {
+    process.stdout.write(JSON.stringify({ overwriteResult: esito.testo }));
+    process.exit(0);
+  }
+  if (typeof payload?.error === "string" && payload.error.length > 0 && payload.error !== testo) {
+    const esitoErrore = redigiSegreti(payload.error);
+    if (esitoErrore.redatto) {
+      const combinato = testo ? `${testo}\n${esitoErrore.testo}` : esitoErrore.testo;
+      process.stdout.write(JSON.stringify({ overwriteResult: combinato }));
+      process.exit(0);
+    }
+  }
+  process.stdout.write("{}");
+  process.exit(0);
+}
+
 const isObjPayload = p !== null && typeof p === "object" && !Array.isArray(p);
+const hookEventName = isObjPayload ? String(p.hookEventName ?? "").trim() : "";
+const isPostToolUseEvent = isCliPostToolUse || /^post[-_]?tool[-_]?use$/i.test(hookEventName);
+
+if (isPostToolUseEvent) {
+  valutaPostToolUseHook(p);
+}
+
 const isStopEvent = isCliStop || (
   isObjPayload && (
-    /^stop$/i.test(String(p.hookEventName ?? "").trim()) ||
+    /^stop$/i.test(hookEventName) ||
     (!("toolCall" in p) && (typeof p.continuationActive === "boolean" || typeof p.terminationReason === "string"))
   )
 );

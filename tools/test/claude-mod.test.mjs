@@ -353,6 +353,88 @@ test("buildCommand P1: input non validi e combinazioni incoerenti sono errori es
 });
 
 // ---------------------------------------------------------------------------
+// 6b-bis. Adapter Claude: flag P2 (auto mode, MCP strict, sessioni effimere)
+// ---------------------------------------------------------------------------
+
+test("buildCommand P2: senza opzioni nessun flag nuovo", () => {
+  for (const nativeCli of [false, true]) {
+    for (const profile of claude.PROFILI_CLAUDE) {
+      const args = claude.buildCommand({ profile, nativeCli }).args;
+      for (const f of ["--strict-mcp-config", "--mcp-config", "--no-session-persistence"]) ok(!args.includes(f), `${f} (${profile}, ${nativeCli})`);
+      ok(!valoriDopo(args, "--permission-mode").includes("auto"), `auto non di default (${profile}, ${nativeCli})`);
+    }
+  }
+  deepStrictEqual(claude.argomentiP2Claude(), []);
+});
+
+test("buildCommand P2: autoMode → --permission-mode auto (storico e nativeCli)", () => {
+  for (const profile of ["workspace-write", "host-tools"]) {
+    for (const nativeCli of [false, true]) {
+      const args = claude.buildCommand({ profile, nativeCli, autoMode: true }).args;
+      deepStrictEqual(valoriDopo(args, "--permission-mode"), ["auto"], `${profile} nativeCli=${nativeCli}`);
+      strictEqual(args.filter((a) => a === "--permission-mode").length, 1);
+    }
+  }
+  const nativo = claude.buildCommand({ profile: "workspace-write", nativeCli: true, autoMode: true }).args;
+  deepStrictEqual(valoriDopo(nativo, "--allowedTools"), claude.allowlistPerProfilo("workspace-write"), "allowlist invariata");
+  deepStrictEqual(valoriDopo(nativo, "--permission-prompts"), ["none"]);
+  // solo true esplicito
+  deepStrictEqual(valoriDopo(claude.buildCommand({ autoMode: "true" }).args, "--permission-mode"), ["acceptEdits"]);
+  strictEqual(claude.modalitaPermessi("read-only"), "plan");
+  strictEqual(claude.modalitaPermessi("workspace-write", { autoMode: true }), "auto");
+});
+
+test("buildCommand P2: autoMode con read-only o override del Direttore è un errore", () => {
+  for (const nativeCli of [false, true]) {
+    throws(() => claude.buildCommand({ profile: "read-only", autoMode: true, nativeCli }), /read-only/);
+    throws(() => claude.buildCommand({ profile: "workspace-write", autoMode: true, directorOverride: true, nativeCli }), /Direttore/);
+  }
+});
+
+test("buildCommand P2: strictMcpConfig + mcpConfig, mcpConfig da solo, validazione", () => {
+  const { args } = claude.buildCommand({
+    profile: "workspace-write", nativeCli: true, model: "opus", resumeId: "sess",
+    strictMcpConfig: true, mcpConfig: " .coord/mcp/T-1.json ",
+  });
+  ok(args.includes("--strict-mcp-config"));
+  deepStrictEqual(valoriDopo(args, "--mcp-config"), [".coord/mcp/T-1.json"]);
+  ok(args.indexOf("--strict-mcp-config") > args.indexOf("--plugin-dir"), "P2 dopo i permessi");
+  deepStrictEqual(args.slice(-4), ["--model", "opus", "--resume", "sess"]);
+
+  const solo = claude.buildCommand({ mcpConfig: "mcp.json" }).args;
+  deepStrictEqual(valoriDopo(solo, "--mcp-config"), ["mcp.json"]);
+  ok(!solo.includes("--strict-mcp-config"));
+
+  throws(() => claude.buildCommand({ strictMcpConfig: true }), /strictMcpConfig richiede mcpConfig/);
+  for (const v of ["", "   ", "--dangerously-skip-permissions", "a\nb", 42, {}]) {
+    throws(() => claude.buildCommand({ mcpConfig: v }), /mcpConfig non valido/, JSON.stringify(v));
+  }
+  ok(!claude.buildCommand({ strictMcpConfig: "true", mcpConfig: "m.json" }).args.includes("--strict-mcp-config"), "solo true esplicito");
+});
+
+test("buildCommand P2: noSessionPersistence, incompatibile con resumeId e forkSession", () => {
+  const args = claude.buildCommand({ profile: "read-only", nativeCli: true, noSessionPersistence: true, model: "haiku" }).args;
+  ok(args.includes("--no-session-persistence"));
+  deepStrictEqual(args.slice(-2), ["--model", "haiku"]);
+  ok(claude.buildCommand({ noSessionPersistence: true, sessionId: UUID }).args.includes("--no-session-persistence"));
+  throws(() => claude.buildCommand({ noSessionPersistence: true, resumeId: "s" }), /noSessionPersistence.*resumeId/);
+  throws(() => claude.argomentiP2Claude({ noSessionPersistence: true, forkSession: true }), /noSessionPersistence.*forkSession/);
+  throws(() => claude.buildCommand({ noSessionPersistence: true, resumeId: "s", forkSession: true }), /noSessionPersistence/);
+  ok(!claude.buildCommand({ noSessionPersistence: 1 }).args.includes("--no-session-persistence"), "solo true esplicito");
+});
+
+test("buildCommand P2: combinazione completa con P1 nella forma storica", () => {
+  deepStrictEqual(claude.buildCommand({
+    profile: "workspace-write", autoMode: true, effort: "high",
+    strictMcpConfig: true, mcpConfig: "m.json", noSessionPersistence: true, model: "opus",
+  }).args, [
+    "-p", "--output-format", "stream-json", "--verbose", "--permission-mode", "auto",
+    "--effort", "high", "--strict-mcp-config", "--mcp-config", "m.json", "--no-session-persistence",
+    "--model", "opus",
+  ]);
+});
+
+// ---------------------------------------------------------------------------
 // 6c. parseEvent P1: metriche del result, hook, subagent
 // ---------------------------------------------------------------------------
 

@@ -628,6 +628,9 @@
     .sw-table th, .sw-table td { padding: 6px 8px; border-bottom: 1px solid #334155; vertical-align: top; }
     .sw-table code { font-size: 0.75rem; word-break: break-all; }
     .sw-empty { color: var(--text-muted, #94a3b8); font-size: 0.8rem; }
+    .cc-kpis { display: flex; flex-wrap: wrap; gap: 8px 20px; margin: 0 0 8px; font-size: 0.85rem; }
+    .cc-kpis strong { font-variant-numeric: tabular-nums; }
+    .sw-table td.num { text-align: right; font-variant-numeric: tabular-nums; }
   </style>
 </head>
 <body>
@@ -712,6 +715,13 @@
     <div class="sw-grid">
       <div><h4>Sessioni resume (<span id="sessionsCount">0</span>)</h4><div id="sessionsList" class="sw-empty">Nessuna sessione registrata.</div></div>
       <div><h4>Worktree attivi (<span id="worktreesCount">0</span>)</h4><div id="worktreesList" class="sw-empty">Nessun worktree attivo.</div></div>
+    </div>
+  </div>
+  <div class="section-title">&#128176; Claude &mdash; Costi &amp; Sessioni attive</div>
+  <div class="v21-panel" id="claudeTelemetry">
+    <div class="sw-grid">
+      <div><h4>Costi dispatch (<span id="claudeCostsRuns">0</span> run)</h4><div id="claudeCostsSummary" class="cc-kpis sw-empty">Costi Claude non disponibili.</div><div id="claudeCostsTasks"></div></div>
+      <div><h4>Agenti Claude (<span id="claudeAgentsCount">0</span>)</h4><div id="claudeAgentsList" class="sw-empty">Nessuna sessione Claude rilevata.</div></div>
     </div>
   </div>
   <div class="section-title">Memory Graph &mdash; Task DAG &amp; Decisions</div>
@@ -915,6 +925,68 @@
         worktrees.slice(0, SW_MAX_RIGHE).map(w => `<tr><td>${escapeHtml(w.name || '-')}</td><td>${escapeHtml(w.branch || '-')}</td><td><code>${escapeHtml(w.path || '-')}</code></td><td>${escapeHtml(w.createdAt || '-')}</td></tr>`).join('') +
         '</tbody></table>';
     }
+
+    // P2: costi Claude (telemetry.claudeCosts da aggregaCostiClaude) e flotta (telemetry.claudeFleet da `claude agents --json`).
+    const CC_MAX_TASK = 10;
+    const numFinito = v => (typeof v === 'number' && isFinite(v) ? v : 0);
+
+    function normalizzaCostiClaude(raw) {
+      if (!isOggetto(raw)) return null;
+      const u = isOggetto(raw.usage) ? raw.usage : {};
+      const perTask = isOggetto(raw.perTask) ? raw.perTask : {};
+      const task = Object.keys(perTask).filter(k => isOggetto(perTask[k])).map(k => ({
+        taskId: k,
+        runs: numFinito(perTask[k].runs),
+        costUsd: numFinito(perTask[k].costUsd),
+        numTurns: numFinito(perTask[k].numTurns),
+        lastAt: typeof perTask[k].lastAt === 'string' ? perTask[k].lastAt : '',
+      })).sort((a, b) => b.costUsd - a.costUsd);
+      return {
+        runs: numFinito(raw.runs), costUsd: numFinito(raw.costUsd), durationMs: numFinito(raw.durationMs),
+        numTurns: numFinito(raw.numTurns), inputTokens: numFinito(u.inputTokens), outputTokens: numFinito(u.outputTokens),
+        cacheReadInputTokens: numFinito(u.cacheReadInputTokens), modelli: isOggetto(raw.perModel) ? Object.keys(raw.perModel) : [],
+        task,
+      };
+    }
+
+    function normalizzaFlottaClaude(raw) {
+      const src = Array.isArray(raw) ? { ok: true, sessions: raw } : (isOggetto(raw) ? raw : {});
+      const sessions = Array.isArray(src.sessions) ? src.sessions.filter(isOggetto) : [];
+      return { ok: src.ok === true, source: typeof src.source === 'string' ? src.source : '', sessions };
+    }
+
+    function formattaUsd(n) { return '$' + n.toFixed(n > 0 && n < 1 ? 4 : 2); }
+    function formattaToken(n) { return n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(1) + 'k' : String(Math.round(n)); }
+    function formattaDurata(ms) { const s = Math.round(ms / 1000); return s >= 60 ? Math.floor(s / 60) + 'm ' + (s % 60) + 's' : s + 's'; }
+
+    function htmlCostiClaude(c) {
+      if (!c) return 'Costi Claude non disponibili (disattivati o telemetria precedente a P1).';
+      if (!c.runs) return 'Nessun dispatch Claude con metriche di costo.';
+      const kpi = (etichetta, valore) => `<span>${escapeHtml(etichetta)}: <strong>${escapeHtml(valore)}</strong></span>`;
+      return [
+        kpi('Costo', formattaUsd(c.costUsd)), kpi('Turni', String(c.numTurns)), kpi('Durata', formattaDurata(c.durationMs)),
+        kpi('Token in/out', formattaToken(c.inputTokens) + ' / ' + formattaToken(c.outputTokens)),
+        kpi('Cache read', formattaToken(c.cacheReadInputTokens)),
+        c.modelli.length ? kpi('Modelli', c.modelli.slice(0, 4).join(', ')) : '',
+      ].join('');
+    }
+
+    function htmlCostiTaskClaude(c) {
+      if (!c || !c.task.length) return '';
+      return '<table class="sw-table"><thead><tr><th>Task</th><th>Run</th><th>Turni</th><th>Costo</th><th>Ultimo</th></tr></thead><tbody>' +
+        c.task.slice(0, CC_MAX_TASK).map(t => `<tr><td>${escapeHtml(t.taskId)}</td><td class="num">${escapeHtml(t.runs)}</td><td class="num">${escapeHtml(t.numTurns)}</td><td class="num">${escapeHtml(formattaUsd(t.costUsd))}</td><td>${escapeHtml(t.lastAt || '-')}</td></tr>`).join('') +
+        '</tbody></table>';
+    }
+
+    function htmlAgentiClaude(f) {
+      if (!f.sessions.length) {
+        const motivi = { disabled: 'Rilevamento disattivato (VIBE_CLAUDE_AGENTS=0).', unavailable: 'CLI claude non disponibile.', invalid: 'Output di claude agents non riconosciuto.' };
+        return motivi[f.source] || 'Nessuna sessione Claude rilevata.';
+      }
+      return '<table class="sw-table"><thead><tr><th>Nome</th><th>Tipo</th><th>Stato</th><th>Sessione</th><th>Avvio</th></tr></thead><tbody>' +
+        f.sessions.slice(0, SW_MAX_RIGHE).map(a => `<tr><td title="${escapeHtml(a.cwd || '')}">${escapeHtml(a.name || '-')}</td><td>${escapeHtml(a.kind || '-')}</td><td>${escapeHtml(a.status || '-')}</td><td><code title="${escapeHtml(a.sessionId || '')}">${escapeHtml(abbrevia(a.sessionId || '-', 12))}</code></td><td>${escapeHtml(a.startedAt || '-')}</td></tr>`).join('') +
+        '</tbody></table>';
+    }
     // </vibe-helpers>
 
     function renderSessioniWorktree(data) {
@@ -939,6 +1011,24 @@
       elW.className = worktrees.length ? '' : 'sw-empty';
       elS.innerHTML = htmlSessioni(sessioni);
       elW.innerHTML = htmlWorktrees(worktrees);
+    }
+
+    function renderClaudeTelemetry(data) {
+      const costi = normalizzaCostiClaude(data?.claudeCosts ?? data?.claude_costs);
+      const flotta = normalizzaFlottaClaude(data?.claudeFleet ?? data?.claude_agents);
+      const elRuns = document.getElementById('claudeCostsRuns');
+      const elSum = document.getElementById('claudeCostsSummary');
+      const elTask = document.getElementById('claudeCostsTasks');
+      const elCount = document.getElementById('claudeAgentsCount');
+      const elAg = document.getElementById('claudeAgentsList');
+      if (!elRuns || !elSum || !elTask || !elCount || !elAg) return;
+      elRuns.textContent = costi ? costi.runs : 0;
+      elSum.className = costi && costi.runs ? 'cc-kpis' : 'cc-kpis sw-empty';
+      elSum.innerHTML = htmlCostiClaude(costi);
+      elTask.innerHTML = htmlCostiTaskClaude(costi);
+      elCount.textContent = flotta.sessions.length;
+      elAg.className = flotta.sessions.length ? '' : 'sw-empty';
+      elAg.innerHTML = htmlAgentiClaude(flotta);
     }
 
     function aggiornaUI(data) {
@@ -992,6 +1082,7 @@
       renderBreaker(data.circuitBreaker);
       renderMail(data.mail || data.posta);
       renderSessioniWorktree(data);
+      renderClaudeTelemetry(data);
       renderMemoryGraph(data.memoryGraph);
 
       // 2. Quota & Fornitori

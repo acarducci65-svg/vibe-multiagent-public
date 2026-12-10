@@ -22,6 +22,16 @@
             "timeout": 15
           }
         ]
+      },
+      {
+        "matcher": "run_command|read_file|view_file|grep_search|search_web|command_status|read_url_content|call_mcp_tool|read_resource",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node {{DIR_SKILL}}/tools/agy-gate.mjs --event PostToolUse",
+            "timeout": 10
+          }
+        ]
       }
     ],
     "SessionStart": [
