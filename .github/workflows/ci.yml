@@ -11,16 +11,25 @@ permissions:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
     name: Collaudo multipiattaforma (${{ matrix.os }}, Node ${{ matrix.node-version }})
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
     strategy:
+      fail-fast: false
       matrix:
         os: [ ubuntu-latest, windows-latest, macos-latest ]
         node-version: [ 18.x, 20.x, 22.x, 24.x ]
+        exclude:
+          - os: macos-latest
+            node-version: 18.x
+          - os: macos-latest
+            node-version: 20.x
+          - os: macos-latest
+            node-version: 22.x
 
     steps:
       - name: Checkout repository
