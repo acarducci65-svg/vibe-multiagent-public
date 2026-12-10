@@ -2,7 +2,7 @@
  * Claude Mod per Vibe Multiagent v4.0.0 — API Mod reale di Claude Code 2.1.337.
  *
  * Nessun import Node: tutto ciò che è fuori dal modulo passa da `$`
- * (`$.fs`, `$.env`, `$.ui.status`). La logica pura sta in `./guardrails.ts`.
+ * (`$.fs`, `$.env`, `$.ui.status`). La logica pura sta in `./guardrails.mjs`.
  *
  * Presidi:
  * 1. Gate pre-esecuzione su Bash e PowerShell (`tool.call` → `{ deny }`), fail-closed se il gate fallisce.
@@ -35,10 +35,10 @@ import {
   scegliTaskAttivo,
   serializzaRegistro,
   valutaComando,
-  type FileTask,
-} from './guardrails'
+} from './guardrails.mjs'
 
 type $ = EngineInterface
+type FileTask = { name: string; content: string }
 
 const DIR_TASKS = '.coord/tasks'
 const FILE_SPRINT = '.coord/CURRENT_SPRINT.md'

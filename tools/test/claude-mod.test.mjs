@@ -2,16 +2,16 @@
  * Test deterministici e offline per il Claude Mod v4 (tools/claude-mod) e per i permessi CLI
  * dell'adapter Claude (tools/adapters/claude.mjs).
  *
- * - La logica pura (`hooks/guardrails.ts`) è importata direttamente: Node >= 23.6 esegue
- *   TypeScript "erasable" senza flag.
+ * - La logica pura (`hooks/guardrails.mjs`) è importata direttamente su Node >= 18.
+ *   I test inizializzano WebCrypto da `node:crypto` se manca il globale.
  * - `register.ts` gira solo nel motore Mod: qui se ne controlla la forma statica; se la CLI
  *   `claude` è disponibile si eseguono anche `claude plugin validate` e `claude plugin test`
  *   (in sola lettura, nessuna chiamata al modello). VIBE_SKIP_CLAUDE_CLI=1 li salta.
  */
 
 import { test } from "node:test";
-import { strictEqual, ok, deepStrictEqual, match, doesNotMatch, throws } from "node:assert";
-import { createHmac } from "node:crypto";
+import { strictEqual, ok, deepStrictEqual, match, doesNotMatch, throws, rejects } from "node:assert";
+import { createHmac, webcrypto } from "node:crypto";
 import { readFileSync, existsSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { dirname, join, resolve } from "node:path";
@@ -21,8 +21,10 @@ import {
   valutaComando, estraiComandoShell, estraiTargetFile, contenutoOverrideValido, firmaOverride, hmacSha256Hex,
   CONTESTO_FIRMA_OVERRIDE, scegliTaskAttivo, inserisciRigaRipresa, rigaCheckpoint, rigaCompact, esitoPositivo,
   formattaStato, parseRegistro, aggiungiWorktree, rimuoviWorktree, serializzaRegistro, TOOL_MODIFICA,
-} from "../claude-mod/hooks/guardrails.ts";
+} from "../claude-mod/hooks/guardrails.mjs";
 import * as claude from "../adapters/claude.mjs";
+
+if (!globalThis.crypto) globalThis.crypto = webcrypto;
 
 const QUI = dirname(fileURLToPath(import.meta.url));
 const DIR_MOD = resolve(QUI, "..", "claude-mod");
@@ -89,6 +91,16 @@ test("estraiComandoShell / estraiTargetFile leggono le forme note", () => {
 test("hmacSha256Hex coincide con node:crypto (anche chiavi > 64 byte)", async () => {
   for (const k of ["segreto-direttore-xyz", "k".repeat(100), "àèìòù-ünïcode"]) {
     strictEqual(await hmacSha256Hex(k, CONTESTO_FIRMA_OVERRIDE), createHmac("sha256", k).update(CONTESTO_FIRMA_OVERRIDE).digest("hex"));
+  }
+});
+
+test("hmacSha256Hex segnala se WebCrypto manca al momento della chiamata", async () => {
+  const cryptoProperty = Object.getOwnPropertyDescriptor(globalThis, "crypto");
+  Object.defineProperty(globalThis, "crypto", { value: undefined, configurable: true });
+  try {
+    await rejects(hmacSha256Hex("chiave", "messaggio"), /WebCrypto.*globalThis\.crypto\?\.subtle/);
+  } finally {
+    Object.defineProperty(globalThis, "crypto", cryptoProperty);
   }
 });
 
@@ -194,8 +206,8 @@ test("manifest e hooks.json: modulo register.ts, license presente", () => {
   deepStrictEqual(shim.split("\n").filter((l) => l.trim() && !l.startsWith("//")), ["export { register } from './register.ts'"]);
 });
 
-test("register.ts e guardrails.ts non usano Node né API inesistenti", () => {
-  for (const f of ["register.ts", "guardrails.ts"]) {
+test("register.ts e guardrails.mjs non usano Node né API inesistenti", () => {
+  for (const f of ["register.ts", "guardrails.mjs"]) {
     const src = readFileSync(join(DIR_MOD, "hooks", f), "utf8");
     // import consentiti: solo 'claude-code' (tipi) e file del plugin per path relativo
     for (const [, spec] of src.matchAll(/^\s*import\s[^'"]*['"]([^'"]+)['"]/gm)) {

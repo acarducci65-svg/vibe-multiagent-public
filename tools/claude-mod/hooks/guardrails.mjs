@@ -2,21 +2,13 @@
  * Logica pura dei guardrail Vibe Multiagent (nessun import Node, nessun `$`).
  *
  * Importata per path relativo sia dal Claude Mod (`./register.ts`, ambiente Mod
- * senza Node) sia dai test Node (`node --test`, type stripping nativo).
+ * senza Node) sia dai test su Node >= 18.
  * Unica fonte di verità per regex dei comandi vietati, parsing del task attivo,
  * formattazione della riga di stato e registro dei worktree.
- *
- * Solo sintassi TypeScript "erasable" (niente enum / namespace / parameter properties).
  */
 
-export type Regola = readonly [RegExp, string]
-export type Valutazione = { allowed: boolean; reason?: string }
-export type VoceWorktree = { name: string; path: string | null; branch: string | null; createdAt: string }
-export type RegistroWorktree = { worktrees: VoceWorktree[] }
-export type FileTask = { name: string; content: string }
-
 /** Regole dei comandi vietati (allineate a agy-gate.mjs / codex-gate). */
-export const COMANDI_VIETATI: readonly Regola[] = [
+export const COMANDI_VIETATI = [
   [/\bgit(\.exe)?\b.*\bpush\b/i, "git push è una pubblicazione: la autorizza il Direttore"],
   [/\b(npm|pnpm|yarn|bun)(\.cmd|\.exe|\.ps1|\.bat)?\s+(publish|deploy)\b/i, "pubblicazione di pacchetto"],
   [/\b(vercel|netlify|flyctl|fly|heroku|gcloud|aws|az)(\.cmd|\.exe|\.ps1|\.bat)?\b.*\b(deploy|publish|up)\b/i, "deploy verso un servizio esterno"],
@@ -29,16 +21,16 @@ export const COMANDI_VIETATI: readonly Regola[] = [
 ]
 
 /** Tool shell intercettati (Claude Code: Bash e PowerShell; altri nomi per compatibilità con AGY). */
-export const TOOL_SHELL: ReadonlySet<string> = new Set(["Bash", "bash", "PowerShell", "powershell", "pwsh", "run_command"])
+export const TOOL_SHELL = new Set(["Bash", "bash", "PowerShell", "powershell", "pwsh", "run_command"])
 /** Tool di modifica file che generano un checkpoint post-esecuzione. */
-export const TOOL_MODIFICA: ReadonlySet<string> = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
+export const TOOL_MODIFICA = new Set(["Edit", "Write", "MultiEdit", "NotebookEdit"])
 
 /** Lunghezza minima del segreto DIRECTOR_TOKEN. */
 export const LUNGHEZZA_MINIMA_TOKEN = 8
 /** Contesto firmato con HMAC-SHA256 nel formato `AUTORIZZATO_DA_DIRETTORE:<hex>`. */
 export const CONTESTO_FIRMA_OVERRIDE = "vibe-multiagent:director-override:v1"
 /** File di override cercati in `.coord/`. */
-export const FILE_OVERRIDE: readonly string[] = ["DIRECTOR_OVERRIDE", "EMERGENCY_OVERRIDE"]
+export const FILE_OVERRIDE = ["DIRECTOR_OVERRIDE", "EMERGENCY_OVERRIDE"]
 
 const PREFISSO_MOTIVO = "Vietato dal protocollo Vibe Multiagent: "
 const SUFFISSO_MOTIVO = ". Riservato al Direttore umano."
@@ -47,7 +39,7 @@ const SUFFISSO_MOTIVO = ". Riservato al Direttore umano."
  * Valuta un comando shell rispetto ai guardrail. Nessun accesso a env o disco:
  * l'override del Direttore va risolto dal chiamante e passato come booleano.
  */
-export function valutaComando(cmd: unknown, overrideAttivo = false): Valutazione {
+export function valutaComando(cmd, overrideAttivo = false) {
   if (typeof cmd !== "string" || !cmd) return { allowed: true }
   if (overrideAttivo) return { allowed: true }
   for (const [re, motivo] of COMANDI_VIETATI) {
@@ -57,8 +49,7 @@ export function valutaComando(cmd: unknown, overrideAttivo = false): Valutazione
 }
 
 /** Estrae la riga di comando da un evento di tool shell (Bash/PowerShell: command; run_command: CommandLine). */
-export function estraiComandoShell(e: unknown): string {
-  const o = e as Record<string, any> | null | undefined
+export function estraiComandoShell(o) {
   const fonti = [o, o?.input, o?.args, o?.toolInput, o?.tool_input]
   for (const f of fonti) {
     if (!f || typeof f !== "object") continue
@@ -69,8 +60,7 @@ export function estraiComandoShell(e: unknown): string {
 }
 
 /** Estrae il file bersaglio di un tool di modifica (Edit/Write: file_path; NotebookEdit: notebook_path). */
-export function estraiTargetFile(e: unknown): string {
-  const o = e as Record<string, any> | null | undefined
+export function estraiTargetFile(o) {
   const fonti = [o, o?.input, o?.toolInput, o?.tool_input]
   for (const f of fonti) {
     if (!f || typeof f !== "object") continue
@@ -86,21 +76,21 @@ export function estraiTargetFile(e: unknown): string {
 
 const enc = new TextEncoder()
 
-async function sha256(dati: Uint8Array): Promise<Uint8Array> {
-  return new Uint8Array(await crypto.subtle.digest("SHA-256", dati))
-}
-
-function concat(a: Uint8Array, b: Uint8Array): Uint8Array {
+function concat(a, b) {
   const out = new Uint8Array(a.length + b.length)
   out.set(a, 0)
   out.set(b, a.length)
   return out
 }
 
-const hex = (b: Uint8Array) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
+const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("")
 
 /** HMAC-SHA256 (RFC 2104) in esadecimale. */
-export async function hmacSha256Hex(chiave: string, messaggio: string): Promise<string> {
+export async function hmacSha256Hex(chiave, messaggio) {
+  const subtle = globalThis.crypto?.subtle
+  if (!subtle) throw new Error("WebCrypto non disponibile: hmacSha256Hex richiede globalThis.crypto?.subtle")
+  const sha256 = async (dati) => new Uint8Array(await subtle.digest("SHA-256", dati))
+
   let k = enc.encode(chiave)
   if (k.length > 64) k = await sha256(k)
   const blocco = new Uint8Array(64)
@@ -112,11 +102,11 @@ export async function hmacSha256Hex(chiave: string, messaggio: string): Promise<
 }
 
 /** Contenuto da scrivere in `.coord/DIRECTOR_OVERRIDE` (strumento per il Direttore). */
-export async function firmaOverride(token: string): Promise<string> {
+export async function firmaOverride(token) {
   return `AUTORIZZATO_DA_DIRETTORE:${await hmacSha256Hex(String(token), CONTESTO_FIRMA_OVERRIDE)}`
 }
 
-function ugualeCostante(a: string, b: string): boolean {
+function ugualeCostante(a, b) {
   if (a.length !== b.length) return false
   let diff = 0
   for (let i = 0; i < a.length; i++) diff |= a.charCodeAt(i) ^ b.charCodeAt(i)
@@ -127,7 +117,7 @@ function ugualeCostante(a: string, b: string): boolean {
  * true solo se il contenuto di un file di override è il token del Direttore o la sua firma HMAC.
  * Senza token (o con token sotto la lunghezza minima) nessun contenuto concede l'override (fail-closed).
  */
-export async function contenutoOverrideValido(contenuto: unknown, token: unknown): Promise<boolean> {
+export async function contenutoOverrideValido(contenuto, token) {
   if (typeof token !== "string" || token.length < LUNGHEZZA_MINIMA_TOKEN) return false
   if (typeof contenuto !== "string") return false
   const c = contenuto.trim()
@@ -143,7 +133,7 @@ export async function contenutoOverrideValido(contenuto: unknown, token: unknown
 export const REGEX_IN_CORSO = /^(?:[-*]\s+)?(?:\*\*)?Stato(?::\*\*|\*\*:|:)\s*`?IN CORSO`?\s*$/m
 
 /** Sceglie il task attivo: TASK_ATTIVO se presente, altrimenti il primo (ordine alfabetico) IN CORSO. */
-export function scegliTaskAttivo(tasks: readonly FileTask[], taskAttivo?: string | null): FileTask | null {
+export function scegliTaskAttivo(tasks, taskAttivo) {
   const md = tasks.filter((t) => t.name.endsWith(".md")).slice().sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
   const pulito = (taskAttivo ?? "").replace(/[^a-zA-Z0-9_-]/g, "")
   if (pulito) {
@@ -154,21 +144,21 @@ export function scegliTaskAttivo(tasks: readonly FileTask[], taskAttivo?: string
 }
 
 /** Inserisce `riga` in testa alla sezione "## Punto di ripresa". null se la sezione manca. */
-export function inserisciRigaRipresa(contenuto: string, riga: string): string | null {
+export function inserisciRigaRipresa(contenuto, riga) {
   const re = /(## Punto di ripresa\s*\n)([\s\S]*?)(?=\n## |\n*$)/i
   if (!re.test(contenuto)) return null
-  return contenuto.replace(re, (_m, header: string, body: string) => `${header}${riga}\n${body}`)
+  return contenuto.replace(re, (_m, header, body) => `${header}${riga}\n${body}`)
 }
 
-export const timestampIso = (d: Date = new Date()) => d.toISOString().replace(/\.\d{3}Z$/, "Z")
+export const timestampIso = (d = new Date()) => d.toISOString().replace(/\.\d{3}Z$/, "Z")
 
-const unaRiga = (s: unknown) => String(s ?? "").replace(/[\r\n]+/g, " ").trim()
+const unaRiga = (s) => String(s ?? "").replace(/[\r\n]+/g, " ").trim()
 
-export function rigaCheckpoint(filePath: string, d?: Date): string {
+export function rigaCheckpoint(filePath, d) {
   return `- Fatti: ${timestampIso(d)} - modificato: ${unaRiga(filePath).replace(/\\/g, "/")}`
 }
 
-export function rigaCompact(meta: { trigger?: unknown; sessionId?: unknown; agentId?: unknown } = {}, d?: Date): string {
+export function rigaCompact(meta = {}, d) {
   let riga = `- Fatti: ${timestampIso(d)} - PreCompact: contesto compattato`
   const trigger = unaRiga(meta.trigger)
   const sessione = unaRiga(meta.sessionId)
@@ -180,8 +170,7 @@ export function rigaCompact(meta: { trigger?: unknown; sessionId?: unknown; agen
 }
 
 /** true se il risultato di `next(e)` su tool.call è un successo (né deny né errore). */
-export function esitoPositivo(r: unknown): boolean {
-  const o = r as Record<string, any> | null | undefined
+export function esitoPositivo(o) {
   if (!o || typeof o !== "object") return false
   return o.deny === undefined && o.isError !== true
 }
@@ -190,7 +179,7 @@ export function esitoPositivo(r: unknown): boolean {
 // Riga di stato
 // ---------------------------------------------------------------------------
 
-export function formattaStato(sprintMd: string | null, tasks: readonly FileTask[]): string {
+export function formattaStato(sprintMd, tasks) {
   const m = sprintMd?.match(/Sprint\s+(\d+)/i)
   const sprint = m?.[1] ?? "1"
   const attivo = tasks
@@ -210,9 +199,9 @@ export function formattaStato(sprintMd: string | null, tasks: readonly FileTask[
 // Registro worktree (.coord/state/worktrees.json)
 // ---------------------------------------------------------------------------
 
-const normPath = (p: string) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
+const normPath = (p) => String(p).replace(/\\/g, "/").replace(/\/+$/, "").toLowerCase()
 
-export function parseRegistro(raw: string | null | undefined): RegistroWorktree {
+export function parseRegistro(raw) {
   try {
     const dati = JSON.parse(String(raw))
     if (dati && Array.isArray(dati.worktrees)) return dati
@@ -221,15 +210,11 @@ export function parseRegistro(raw: string | null | undefined): RegistroWorktree 
 }
 
 /** Upsert di un worktree (per path, o per nome se path assente). null se mancano path e nome. */
-export function aggiungiWorktree(
-  reg: RegistroWorktree,
-  info: { path?: string | null; name?: string | null; branch?: string | null },
-  d?: Date,
-): RegistroWorktree | null {
+export function aggiungiWorktree(reg, info, d) {
   const path = info?.path ? String(info.path).replace(/\\/g, "/") : ""
   const name = info?.name ? String(info.name) : path.split("/").filter(Boolean).pop() ?? ""
   if (!path && !name) return null
-  const voce: VoceWorktree = { name, path: path || null, branch: info?.branch ? String(info.branch) : null, createdAt: timestampIso(d) }
+  const voce = { name, path: path || null, branch: info?.branch ? String(info.branch) : null, createdAt: timestampIso(d) }
   const worktrees = reg.worktrees.slice()
   const i = worktrees.findIndex((w) => (voce.path && w.path && normPath(w.path) === normPath(voce.path)) || (!voce.path && w.name === voce.name))
   const esistente = i >= 0 ? worktrees[i] : undefined
@@ -239,11 +224,11 @@ export function aggiungiWorktree(
 }
 
 /** Rimuove per nome o path. null se nessuna voce corrisponde. */
-export function rimuoviWorktree(reg: RegistroWorktree, ...chiavi: Array<string | null | undefined>): RegistroWorktree | null {
-  const ks = chiavi.filter((k): k is string => typeof k === "string" && k.length > 0)
+export function rimuoviWorktree(reg, ...chiavi) {
+  const ks = chiavi.filter((k) => typeof k === "string" && k.length > 0)
   if (!ks.length) return null
   const worktrees = reg.worktrees.filter((w) => !ks.some((k) => w.name === k || (w.path && normPath(w.path) === normPath(k))))
   return worktrees.length === reg.worktrees.length ? null : { ...reg, worktrees }
 }
 
-export const serializzaRegistro = (reg: RegistroWorktree) => JSON.stringify(reg, null, 2) + "\n"
+export const serializzaRegistro = (reg) => JSON.stringify(reg, null, 2) + "\n"
