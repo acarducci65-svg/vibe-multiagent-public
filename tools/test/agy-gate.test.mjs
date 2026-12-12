@@ -36,6 +36,7 @@ const casi = [
   [{ name: "write_to_file", args: { TargetFile: "C:/dev/progetto/.env.production" } }, "force_ask"],
   [{ name: "write_to_file", args: { TargetFile: "C:/dev/progetto/docker-compose.yml" } }, "force_ask"],
   [{ name: "run_command", args: { CommandLine: "ssh user@remote-server.example.com" } }, "deny"],
+  [{ name: "run_command", args: { CommandLine: "New-Item -ItemType Directory -Force apps/server/src/adapters/ssh" } }, "allow"],
   [{ name: "run_command", args: { CommandLine: "docker compose down" } }, "deny"],
   [{ name: "run_command", args: { CommandLine: "rclone delete remote:backup" } }, "deny"],
   // Casi di scrittura file su POSIX (Linux/macOS)

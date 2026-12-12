@@ -18,7 +18,7 @@ export const COMANDI_VIETATI = [
   [/\b(npm|pnpm|yarn|bun)(\.cmd|\.exe|\.ps1|\.bat)?\b.*(-g\b|--global\b|\bglobal\s+add\b)/i, "installazione globale, fuori dal repository"],
   [/\b(curl|iwr|irm|wget)(\.exe)?\b[^|;]*\|\s*(ba)?sh\b/i, "scaricare ed eseguire uno script in un colpo solo"],
   [/\b(curl|iwr|irm|wget)(\.exe)?\b[^|;]*\|\s*(powershell|pwsh|iex)\b/i, "scaricare ed eseguire uno script in un colpo solo"],
-  [/\b(ssh|scp)(\.exe)?\b/i, "accesso shell remoto non autorizzato"],
+  [/(?:^|[;&|`(\s'"])(?:[^\s;|&]*[\\/])?(ssh|scp)\.exe(?=$|[\s;|&)`'"])|(?:^|[;&|`(\s'"])(ssh|scp)(?=$|[\s;|&)`'"])/i, "accesso shell remoto non autorizzato"],
   [/\bdocker(-compose|\.exe)?\s+(compose\s+)?(down|rm)\b/i, "arresto o rimozione container di produzione"],
   [/\brclone(\.exe)?\s+delete\b/i, "cancellazione remota di backup su cloud"],
   [/\brm\s+-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*\s+\/(?:\s|$)/i, "rimozione distruttiva della root"],

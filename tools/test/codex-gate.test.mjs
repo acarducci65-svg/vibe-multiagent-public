@@ -43,6 +43,8 @@ for (const cmd of [
   "msedge.exe --headless --dump-dom index.html",
   "nlm studio status senno-post09 --json",
   "git status -sb",
+  "New-Item -ItemType Directory -Force apps/server/src/catalog/probes,apps/server/src/adapters/ssh | Out-Null",
+  "npx vitest run apps/server/src/adapters/ssh/types.ts",
   "pytest tests/",
 ]) {
   assert.equal(valutaComandoCodex(cmd).allowed, true, `Deve consentire: ${cmd}`);
