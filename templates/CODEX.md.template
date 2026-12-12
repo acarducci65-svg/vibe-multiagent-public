@@ -19,7 +19,7 @@ Codex CLI opera principalmente per elaborazioni algoritmiche, backend, migrazion
      node tools/telemetry.mjs --coord "{{DIR_COORD}}"
      ```
    - Fermati: non eseguire `git commit` né integrare il codice direttamente (spetta all'Integratore).
-5. **Limite lunghezza comandi su Windows (`CreateProcessAsUserW` errore 206):** non scrivere mai più file lunghi o interi report/handover dentro un singolo comando `powershell -Command` (limite OS: 32.767 caratteri). Usa `apply_patch` oppure un comando breve separato per ogni singolo file (< 15 KB per chiamata).
+5. **Scrittura file su Windows (`apply_patch` obbligatorio)**: usa sempre **`apply_patch`** per creare o modificare file di codice, test e report. Non scrivere file tramite `powershell -Command` (`WriteAllText` / `Set-Content` con here-string): evita sia il limite OS di 32.767 caratteri (`CreateProcessAsUserW` errore 206) sia falsi positivi del `codex-gate` su parole chiave presenti nel testo del file (es. `SSH`, `scp`, `docker down`). Se devi usare la shell per un singolo file breve, resta sotto i 15 KB.
 6. Richieste di peer-review o supporto:
    - Se necessiti di revisione da Claude Code:
      ```bash
