@@ -796,4 +796,20 @@ const withPrefixedTask = spawnSync(process.execPath, [
 ], preflightOpts);
 assert.equal(withPrefixedTask.status, 0, withPrefixedTask.stderr);
 
+// 20. Preflight profilo Codex su Windows: blocca workspace-write se il prompt usa Playwright/Chromium/msedge/nlm
+if (process.platform === "win32") {
+  const pwPrompt = join(testDir, "prompt-playwright.txt");
+  writeFileSync(pwPrompt, "Renderizza le slide con Playwright in PNG.\n");
+  const blockedPw = spawnSync(process.execPath, [
+    runnerScript, "--task", "T-PREFIX", "--coord", coordTasksDir, "--agent", "codex", "--prompt-file", pwPrompt,
+  ], preflightOpts);
+  assert.equal(blockedPw.status, 1);
+  assert.match(blockedPw.stderr, /--profile host-tools/);
+
+  const okHostTools = spawnSync(process.execPath, [
+    runnerScript, "--task", "T-PREFIX", "--coord", coordTasksDir, "--agent", "codex", "--profile", "host-tools", "--prompt-file", pwPrompt,
+  ], preflightOpts);
+  assert.equal(okHostTools.status, 0, okHostTools.stderr);
+}
+
 console.log("runner: collaudi superati con successo");

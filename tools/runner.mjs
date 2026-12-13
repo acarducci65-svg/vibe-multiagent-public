@@ -842,6 +842,16 @@ function verificaSchedaTask(dirCoord, taskId) {
   }
 }
 
+function verificaProfiloCodexWindows(agent, profile, prompt) {
+  if (process.platform !== "win32" || agent !== "codex" || profile !== "workspace-write" || !prompt) return;
+  const m = prompt.match(/\b(playwright|chromium|chrome-headless|msedge(?:\.exe)?|nlm)\b/i);
+  if (m) {
+    throw new ErroreArgomenti(
+      `Il prompt richiede "${m[1]}" che su Windows fallisce con spawn EPERM in --profile workspace-write. Rilancia con --profile host-tools.`
+    );
+  }
+}
+
 export function eseguiRunner(argv = process.argv) {
   let argomenti;
   let radice;
@@ -864,6 +874,7 @@ export function eseguiRunner(argv = process.argv) {
     }
     const resumeId = risolviSessione(dirCoord, taskId, resume, { provider: agent, cwd, profile });
     const prompt = promptFile ? readFileSync(resolve(radice, promptFile), "utf8") : undefined;
+    if (!cmdTokens.length) verificaProfiloCodexWindows(agent, profile, prompt);
 
     if (cmdTokens.length) {
       const [exe, ...args] = cmdTokens;
