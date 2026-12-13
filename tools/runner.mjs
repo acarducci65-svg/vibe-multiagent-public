@@ -616,14 +616,16 @@ function salvaSessione(dirCoord, taskId, context, sessionId) {
 }
 
 function verificaHandover(dirCoord, taskId) {
-  const path = join(dirCoord, "handover", `${taskId}.md`);
+  const pathJson = join(dirCoord, "handover", `${taskId}.json`);
+  const pathMd = join(dirCoord, "handover", `${taskId}.md`);
+  const path = existsSync(pathJson) ? pathJson : pathMd;
   try {
     const contratto = JSON.parse(readFileSync(path, "utf8"));
     const { errori } = validaHandover(contratto);
     if (contratto?.task_id !== taskId) errori.push(`handover.task_id: atteso ${taskId}`);
     return errori;
   } catch (err) {
-    return [err.code === "ENOENT" ? `Handover assente: ${path}` : `Handover illeggibile: ${err.message}`];
+    return [err.code === "ENOENT" ? `Handover assente: ${pathJson}` : `Handover illeggibile (${path}): ${err.message}`];
   }
 }
 

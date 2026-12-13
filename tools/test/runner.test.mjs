@@ -520,8 +520,9 @@ function handover(taskId) {
   });
 }
 assert.equal(promuoviTaskAConsegnato(coordDir, "T-DELIV"), false);
-writeFileSync(join(handoverDir, "T-DELIV.md"), handover("T-DELIV"));
-assert.equal(promuoviTaskAConsegnato(coordDir, "T-DELIV"), true, "Deve promuovere task da IN CORSO a CONSEGNATO");
+writeFileSync(join(handoverDir, "T-DELIV.md"), "# Handover T-DELIV\n\nConsegna in Markdown.\n");
+writeFileSync(join(handoverDir, "T-DELIV.json"), handover("T-DELIV"));
+assert.equal(promuoviTaskAConsegnato(coordDir, "T-DELIV"), true, "Deve promuovere task da IN CORSO a CONSEGNATO anche con .md Markdown + .json");
 assert.match(readFileSync(taskFile, "utf8"), /- \*\*Stato\*\*: CONSEGNATO/, "Il file deve contenere Stato: CONSEGNATO");
 assert.equal(promuoviTaskAConsegnato(coordDir, "T-DELIV"), false, "Non deve ri-promuovere un task già CONSEGNATO");
 
