@@ -1,4 +1,4 @@
-import { spawnSync as spawnSyncNode } from "node:child_process";
+import { spawn, spawnSync as spawnSyncNode } from "node:child_process";
 import { chmodSync, closeSync, openSync, writeFileSync, mkdirSync, mkdtempSync, rmSync, readFileSync, existsSync, realpathSync } from "node:fs";
 import { delimiter, join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -812,5 +812,26 @@ if (process.platform === "win32") {
   ], preflightOpts);
   assert.equal(okHostTools.status, 0, okHostTools.stderr);
 }
+
+// 21. Lock concorrente per taskId: impedisce due esecuzioni simultanee sullo stesso --task
+const lockCoord = join(testDir, "coord-lock");
+mkdirSync(join(lockCoord, "logs"), { recursive: true });
+writeFileSync(join(lockCoord, "logs", "T-LOCK.lock"), JSON.stringify({ pid: 999999, agent: "codex" }));
+const staleLockOk = spawnSync(process.execPath, [
+  runnerScript, "--task", "T-LOCK", "--coord", lockCoord, "--", process.execPath, "-e", "process.exit(0)",
+], { cwd: testDir, encoding: "utf8", timeout: 20000 });
+assert.equal(staleLockOk.status, 0, "Lock stantio (PID morto) deve essere ripulito");
+
+const lungo = spawn(process.execPath, [
+  runnerScript, "--task", "T-LOCK", "--coord", lockCoord, "--timeout-ms", "1200", "--", process.execPath, "-e", "setTimeout(() => {}, 5000)",
+], { cwd: testDir, stdio: "ignore" });
+const chiuso = new Promise(resolve => lungo.once("close", resolve));
+await new Promise(resolve => setTimeout(resolve, 400));
+const concorrente = spawnSync(process.execPath, [
+  runnerScript, "--task", "T-LOCK", "--coord", lockCoord, "--", process.execPath, "-e", "process.exit(0)",
+], { cwd: testDir, encoding: "utf8", timeout: 20000 });
+assert.equal(concorrente.status, 1, "Secondo runner sullo stesso --task deve essere bloccato");
+assert.match(concorrente.stderr, /già in esecuzione/);
+await chiuso;
 
 console.log("runner: collaudi superati con successo");

@@ -854,6 +854,51 @@ function verificaProfiloCodexWindows(agent, profile, prompt) {
   }
 }
 
+function processoVivo(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err?.code === "EPERM";
+  }
+}
+
+function acquisisciLockTask(dirCoord, taskId, agent) {
+  if (!taskId || taskId === "generale") return null;
+  const dirLogs = join(dirCoord, "logs");
+  mkdirSync(dirLogs, { recursive: true });
+  const lockPath = join(dirLogs, `${taskId}.lock`);
+  const payload = JSON.stringify({ pid: process.pid, agent, startedAt: new Date().toISOString() });
+  for (let tentativo = 0; tentativo < 2; tentativo++) {
+    try {
+      writeFileSync(lockPath, payload, { flag: "wx", encoding: "utf8" });
+      return lockPath;
+    } catch (err) {
+      if (err?.code !== "EEXIST") throw err;
+      let info = null;
+      try {
+        info = JSON.parse(readFileSync(lockPath, "utf8"));
+      } catch {}
+      if (info && processoVivo(info.pid) && info.pid !== process.pid) {
+        throw new ErroreArgomenti(
+          `Il task "${taskId}" è già in esecuzione (PID ${info.pid}, provider ${info.agent || "sconosciuto"}). Attendi il completamento o usa un ID task diverso.`
+        );
+      }
+      try { rmSync(lockPath, { force: true }); } catch {}
+    }
+  }
+  throw new ErroreArgomenti(`Il task "${taskId}" è già in esecuzione (lock concorrente).`);
+}
+
+function rilasciaLockTask(lockPath) {
+  if (!lockPath) return;
+  try {
+    const info = JSON.parse(readFileSync(lockPath, "utf8"));
+    if (info?.pid === process.pid) rmSync(lockPath, { force: true });
+  } catch {}
+}
+
 export function eseguiRunner(argv = process.argv) {
   let argomenti;
   let radice;
@@ -898,6 +943,14 @@ export function eseguiRunner(argv = process.argv) {
   }
 
   const { agent, cmd, dispatchId, profile, promptFile, timeoutMs, worktree } = argomenti;
+  let lockPath = null;
+  try {
+    lockPath = acquisisciLockTask(dirCoord, taskId, agent);
+  } catch (err) {
+    process.stderr.write(`Errore: ${err.message}\n`);
+    process.exitCode = 1;
+    return;
+  }
   const dirLogs = join(dirCoord, "logs");
   mkdirSync(dirLogs, { recursive: true });
   const log = createWriteStream(join(dirLogs, `${taskId}.log`), { flags: "a", encoding: "utf8" });
@@ -1011,6 +1064,7 @@ export function eseguiRunner(argv = process.argv) {
     }
     raw.end();
     log.end(aggiornaTelemetria);
+    rilasciaLockTask(lockPath);
     process.exitCode = exitCode;
   }
 
