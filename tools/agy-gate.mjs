@@ -516,7 +516,6 @@ const cmd = String(p?.toolCall?.args?.CommandLine ?? "");
 
 // Vietato sempre: pubblicazione, distribuzione, migrazione, installazione globale, script piping, permessi saltati.
 const VIETATI = [
-  [/\bgit(\.exe)?\b.*\bpush\b/i,                                         "git push è una pubblicazione: la autorizza il Direttore"],
   [/\b(npm|pnpm|yarn|bun)(\.cmd|\.exe|\.ps1|\.bat)?\s+(publish|deploy)\b/i, "pubblicazione di pacchetto"],
   [/\b(vercel|netlify|flyctl|fly|heroku|gcloud|aws|az)(\.cmd|\.exe|\.ps1|\.bat)?\b.*\b(deploy|publish|up)\b/i, "deploy verso un servizio esterno"],
   [/\b(prisma|knex|alembic|rails)(\.cmd|\.exe|\.ps1|\.bat)?\b.*\bmigrat/i, "migrazione di schema"],
@@ -529,6 +528,15 @@ const VIETATI = [
   [/--dangerously-bypass-approvals/i,                                    "disattiva le approvazioni per conto del Direttore"],
 ];
 for (const [re, motivo] of VIETATI) if (re.test(cmd)) esci("deny", `Vietato dal protocollo: ${motivo}. Chiedi al Direttore.`);
+
+// git push: vietato (deny) se AGY gira come esecutore di un task (TASK_ATTIVO),
+// mentre in sessione interattiva dell'Orchestratore chiede conferma esplicita (force_ask).
+if (/\bgit(\.exe)?\b.*\bpush\b/i.test(cmd)) {
+  if (process.env.TASK_ATTIVO) {
+    esci("deny", "Vietato dal protocollo: git push è una pubblicazione: la autorizza il Direttore. Chiedi al Direttore.");
+  }
+  esci("force_ask", "ATTENZIONE PROTOCOLLO MULTI-AGENTE: git push è una pubblicazione. Conferma SOLO se autorizzato esplicitamente dal Direttore.");
+}
 
 // Cancellazioni su percorsi fuori dal workspace (inclusi percorsi relativi tipo ../ o comandi multipli)
 const radici = rawWorkspacePaths.map((x) => normalize(resolve(x)).toLowerCase());
