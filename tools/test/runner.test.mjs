@@ -703,7 +703,7 @@ for (const [provider, , records] of fixtures) {
   };
   const runnerArgs = [
     runnerScript, "--task", `T-SESSION-${provider}`, "--coord", coordDir, "--agent", provider,
-    "--prompt-file", promptTestFile,
+    "--prompt-file", promptTestFile, "--skip-task-check",
   ];
   const mismatch = spawnSync(process.execPath, [...runnerArgs, "--resume"], fixtureOptions);
   assert.equal(mismatch.status, 1);
@@ -732,7 +732,7 @@ for (const [provider, , records] of fixtures) {
   }[provider];
   const taskFlags = `T-FLAGS-${provider}`;
   const conFlag = spawnSync(process.execPath, [
-    runnerScript, "--task", taskFlags, "--coord", coordDir, "--agent", provider, "--prompt-file", promptTestFile, ...flagPerProvider,
+    runnerScript, "--task", taskFlags, "--coord", coordDir, "--agent", provider, "--prompt-file", promptTestFile, "--skip-task-check", ...flagPerProvider,
   ], fixtureOptions);
   assert.equal(conFlag.status, 0, conFlag.stderr);
   const fixtureFlags = JSON.parse(conFlag.stdout.match(/^FIXTURE (.+)$/m)[1]);
@@ -771,5 +771,29 @@ assert.match(timeout.stderr, /TIMEOUT/);
 assert.match(timeout.stdout, /DISCENDENTE PRONTO/);
 await new Promise(resolve => setTimeout(resolve, 2600));
 assert.ok(!existsSync(sopravvissuto), "Il discendente deve fermarsi prima di scrivere il marker");
+
+// 19. Preflight scheda task: blocca --prompt-file se .coord/tasks esiste ma manca <ID>.md
+const coordTasksDir = join(testDir, "coord-tasks");
+mkdirSync(join(coordTasksDir, "tasks"), { recursive: true });
+const preflightOpts = {
+  cwd: testDir, encoding: "utf8", timeout: 20000,
+  env: { ...process.env, PATH: providerBin + delimiter + process.env.PATH },
+};
+const noTask = spawnSync(process.execPath, [
+  runnerScript, "--task", "T-MISSING", "--coord", coordTasksDir, "--agent", "claude", "--prompt-file", promptTestFile,
+], preflightOpts);
+assert.equal(noTask.status, 1);
+assert.match(noTask.stderr, /Scheda task mancante/);
+
+const withSkip = spawnSync(process.execPath, [
+  runnerScript, "--task", "T-MISSING", "--coord", coordTasksDir, "--agent", "codex", "--prompt-file", promptTestFile, "--skip-task-check",
+], preflightOpts);
+assert.equal(withSkip.status, 0, withSkip.stderr);
+
+writeFileSync(join(coordTasksDir, "tasks", "T-PREFIX-dettaglio.md"), "# T-PREFIX\nStato: PRONTO\n");
+const withPrefixedTask = spawnSync(process.execPath, [
+  runnerScript, "--task", "T-PREFIX", "--coord", coordTasksDir, "--agent", "codex", "--prompt-file", promptTestFile,
+], preflightOpts);
+assert.equal(withPrefixedTask.status, 0, withPrefixedTask.stderr);
 
 console.log("runner: collaudi superati con successo");

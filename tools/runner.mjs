@@ -374,6 +374,7 @@ export function analizzaArgomenti(argv) {
   let resume = null;
   let timeoutMs = null;
   let directorOverride = false;
+  let skipTaskCheck = false;
   const flagProvider = {};
 
   const args = argv.slice(2);
@@ -420,6 +421,8 @@ export function analizzaArgomenti(argv) {
       }
     } else if (a === "--director-override") {
       directorOverride = true;
+    } else if (a === "--skip-task-check") {
+      skipTaskCheck = true;
     } else if (a === "--effort") {
       const valore = valoreOpzione(opzioni, ++i, a);
       if (!LIVELLI_EFFORT.includes(valore)) {
@@ -474,7 +477,7 @@ export function analizzaArgomenti(argv) {
 
   return {
     taskId, dirCoord, cmd, cmdTokens, promptFile, agent, model, worktree, dispatchId, profile, resume,
-    timeoutMs, directorOverride, provider,
+    timeoutMs, directorOverride, skipTaskCheck, provider,
   };
 }
 
@@ -666,6 +669,7 @@ const USO = [
   "     [--effort low|medium|high|xhigh|max] (claude, agy) [--max-budget-usd <NUM>] [--fallback-model <MODELLO>] (claude)",
   "     [--json-schema|--output-schema <FILE>] (claude, agy: contenuto JSON; codex: percorso)",
   "     [--print-timeout <DURATA>] (agy) [--ephemeral] [--thread-source <SOURCE>] (codex)",
+  "     [--skip-task-check] (salta il controllo pre-lancio su .coord/tasks/<ID>.md)",
   "     oppure: node runner.mjs [opzioni] -- <ESEGUIBILE> [ARGOMENTI] (o --cmd \"<ESEGUIBILE> [ARGOMENTI]\")",
 ].join("\n") + "\n";
 
@@ -824,6 +828,20 @@ function descrivi(value) {
   return (typeof value === "string" ? value : JSON.stringify(value) ?? "").slice(0, 200);
 }
 
+function verificaSchedaTask(dirCoord, taskId) {
+  if (!taskId || taskId === "generale") return;
+  const dirTasks = join(dirCoord, "tasks");
+  if (!existsSync(dirTasks)) return;
+  const presente = readdirSync(dirTasks).some(
+    (nome) => nome === `${taskId}.md` || (nome.startsWith(`${taskId}-`) && nome.endsWith(".md"))
+  );
+  if (!presente) {
+    throw new ErroreArgomenti(
+      `Scheda task mancante in ${dirTasks} per "${taskId}". Crea prima .coord/tasks/${taskId}.md (TASK v2) prima di lanciare l'esecutore (oppure usa --skip-task-check).`
+    );
+  }
+}
+
 export function eseguiRunner(argv = process.argv) {
   let argomenti;
   let radice;
@@ -833,7 +851,7 @@ export function eseguiRunner(argv = process.argv) {
   let command;
   try {
     argomenti = analizzaArgomenti(argv);
-    const { taskId: rawTaskId, dirCoord: rawCoord, cmd, cmdTokens, worktree, profile, resume, agent, model, promptFile, directorOverride } = argomenti;
+    const { taskId: rawTaskId, dirCoord: rawCoord, cmd, cmdTokens, worktree, profile, resume, agent, model, promptFile, directorOverride, skipTaskCheck } = argomenti;
     if (!cmd) throw new ErroreArgomenti("Specificare un comando o un prompt.");
     taskId = rawTaskId.replace(/[^a-zA-Z0-9_-]/g, "") || "generale";
     radice = process.cwd();
@@ -841,6 +859,9 @@ export function eseguiRunner(argv = process.argv) {
     if (worktree) verificaWorktree(cwd);
     cwd = realpathSync(cwd);
     dirCoord = resolve(radice, rawCoord);
+    if (promptFile && !cmdTokens.length && !skipTaskCheck) {
+      verificaSchedaTask(dirCoord, taskId);
+    }
     const resumeId = risolviSessione(dirCoord, taskId, resume, { provider: agent, cwd, profile });
     const prompt = promptFile ? readFileSync(resolve(radice, promptFile), "utf8") : undefined;
 
