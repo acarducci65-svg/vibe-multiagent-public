@@ -218,7 +218,9 @@ export function parseEvent(line) {
       input = { path: item.path };
       break;
     default:
-      return item.type === "error" ? [emit("error", { detail: item.message })] : [];
+      return item.type === "error"
+        ? [emit("error", { detail: item.message, ...(item.severity ? { severity: item.severity } : {}) })]
+        : [];
   }
 
   const call = emit("tool_call", { name, input });

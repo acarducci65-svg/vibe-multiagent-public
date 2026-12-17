@@ -28,6 +28,8 @@ try {
   ]);
   assert.equal(iniziale.credenzialiClaude, null);
   assert.equal(iniziale.authClaude, null);
+  assert.equal(iniziale.avvisoResumeClaude?.stato, "WARN");
+  assert.match(iniziale.avvisoResumeClaude?.messaggio, /2\.1\.349/);
   assert.equal(iniziale.cli.find(({ nome }) => nome === "agy").minima, "1.5.24");
   assert.equal(iniziale.authAgy, null);
   assert.equal(iniziale.capacitaCodex, null);

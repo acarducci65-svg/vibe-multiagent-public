@@ -810,7 +810,7 @@ function terminaAlbero(child) {
 
 const ETICHETTE_PROVIDER = { claude: "Claude", codex: "Codex", agy: "AGY" };
 
-function formattaEventoProvider(riga, eventi) {
+export function formattaEventoProvider(riga, eventi) {
   if (eventi.length === 0) return parsaRigaNdjson(riga) ? "" : riga + "\n";
   return eventi.map(evento => {
     const prefix = `[${ETICHETTE_PROVIDER[evento.provider]}]`;
@@ -819,7 +819,9 @@ function formattaEventoProvider(riga, eventi) {
       case "tool_call": return `${prefix} 🔧 Tool: ${evento.name ?? "tool"} ${descrivi(evento.input)}\n`;
       case "tool_result": return `${prefix} ${evento.isError ? "❌ Errore Tool" : "📄 Esito"}: ${descrivi(evento.detail)}\n`;
       case "text": return `${prefix} 💬 ${evento.text}\n`;
-      case "error": return `${prefix} ❌ Errore agente: ${descrivi(evento.detail)}\n`;
+      case "error": return evento.severity === "warning"
+        ? `${prefix} ⚠️ Avviso agente: ${descrivi(evento.detail)}\n`
+        : `${prefix} ❌ Errore agente: ${descrivi(evento.detail)}\n`;
       case "done": return `${prefix} ✅ Completato ${descrivi(evento.detail)}\n`;
       default: return "";
     }

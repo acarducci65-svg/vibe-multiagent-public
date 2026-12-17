@@ -214,6 +214,16 @@ function controllaWorkspace(radice, env) {
   };
 }
 
+function verificaResumeClaude(claude) {
+  if (!claude?.versione || confrontaSemver(claude.versione, "2.1.349") >= 0) return null;
+  return {
+    stato: "WARN",
+    versione: claude.versione,
+    consigliata: "2.1.349",
+    messaggio: `Claude ${claude.versione} < 2.1.349: claude -p --resume dopo kill/interruzione può rieseguire tool o fallire su hook differiti; aggiorna a >= 2.1.349.`,
+  };
+}
+
 export function eseguiPreflight({
   radice = process.cwd(),
   env = process.env,
@@ -241,6 +251,7 @@ export function eseguiPreflight({
   return {
     cli, authClaude, authAgy, pluginClaude, capacitaCodex: inventarioCodex(codex.versione),
     credenzialiClaude: verificaCredenziali(env, authClaude?.loginExpiresAt, now),
+    avvisoResumeClaude: verificaResumeClaude(claude),
     workspace: controllaWorkspace(radice, env),
   };
 }
@@ -258,6 +269,9 @@ export function eseguiCliPreflight(args, opzioni) {
   if (report.credenzialiClaude) {
     const { stato, messaggio, scadenza } = report.credenzialiClaude;
     righe.push(`Credenziali Claude ${stato} — ${messaggio} (${scadenza})`);
+  }
+  if (report.avvisoResumeClaude) {
+    righe.push(`Resume Claude ${report.avvisoResumeClaude.stato} — ${report.avvisoResumeClaude.messaggio}`);
   }
   for (const [nome, esito] of [["Auth Claude", report.authClaude], ["Auth AGY", report.authAgy], ["Plugin Claude", report.pluginClaude]]) {
     if (esito) righe.push(`${nome} ${esito.stato} — ${esito.messaggio}`);

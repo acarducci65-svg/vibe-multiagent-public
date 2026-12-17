@@ -12,7 +12,7 @@ const __dirname = import.meta.dirname ?? dirname(fileURLToPath(import.meta.url))
 process.env.VIBE_ANTHROPIC_QUOTA = "0"; // Spegne il probe di rete della telemetria anche con pipe disponibili.
 
 // 1. Test unitari di formattaRigaNdjson
-const { formattaRigaNdjson, creaGestoreStream, analizzaArgomenti, promuoviTaskAConsegnato } = await import("../runner.mjs");
+const { formattaRigaNdjson, formattaEventoProvider, creaGestoreStream, analizzaArgomenti, promuoviTaskAConsegnato } = await import("../runner.mjs");
 
 // Linea testo normale non JSON
 assert.equal(formattaRigaNdjson("testo normale\r"), "testo normale\n");
@@ -833,5 +833,42 @@ const concorrente = spawnSync(process.execPath, [
 assert.equal(concorrente.status, 1, "Secondo runner sullo stesso --task deve essere bloccato");
 assert.match(concorrente.stderr, /già in esecuzione/);
 await chiuso;
+
+// 22. Codex severity warning vs error/turn.failed e AGY <thought> spezzato su text_delta
+{
+  const warnEvents = codex.parseEvent(JSON.stringify({
+    type: "item.completed",
+    item: { type: "error", severity: "warning", message: "Falling back to HTTPS" },
+  }));
+  assert.equal(warnEvents.length, 1);
+  assert.equal(warnEvents[0].type, "error");
+  assert.equal(warnEvents[0].severity, "warning");
+  assert.match(formattaEventoProvider("", warnEvents), /\[Codex\] ⚠️ Avviso agente: Falling back to HTTPS/);
+
+  const errEvents = codex.parseEvent(JSON.stringify({
+    type: "error",
+    message: "Reconnecting... 2/5",
+  }));
+  assert.equal(errEvents[0].severity, undefined);
+  assert.match(formattaEventoProvider("", errEvents), /\[Codex\] ❌ Errore agente: Reconnecting\.\.\. 2\/5/);
+
+  const failEvents = codex.parseEvent(JSON.stringify({
+    type: "turn.failed",
+    error: { message: "Stream aborted" },
+  }));
+  assert.match(formattaEventoProvider("", failEvents), /\[Codex\] ❌ Errore agente: Stream aborted/);
+
+  const agyC1 = agy.parseEvent(JSON.stringify({
+    event: "step_update",
+    step_update: { step_type: "agent_response", text_delta: "ciao <tho" },
+  }));
+  const agyC2 = agy.parseEvent(JSON.stringify({
+    event: "step_update",
+    step_update: { step_type: "agent_response", text_delta: "ught>interno</thought> fine" },
+  }));
+  const testoUnito = formattaEventoProvider("", [...agyC1, ...agyC2]);
+  assert.match(testoUnito, /ciao <tho/);
+  assert.match(testoUnito, /ught>interno<\/thought> fine/);
+}
 
 console.log("runner: collaudi superati con successo");
