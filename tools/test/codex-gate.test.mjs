@@ -282,4 +282,19 @@ try {
   rmSync(dir, { recursive: true, force: true });
 }
 
+test("Codex 0.180.0: effort e approvalsReviewer opzionali su exec/review, rifiutati su remote", () => {
+  const execCmd = buildCommand({ prompt: "p", effort: "high", approvalsReviewer: "user" });
+  assert.ok(execCmd.args.includes("--effort") && execCmd.args.includes("high"));
+  assert.ok(execCmd.args.includes("--approvals-reviewer") && execCmd.args.includes("user"));
+
+  const revCmd = buildCommand({ review: { uncommitted: true }, effort: "medium" });
+  assert.ok(revCmd.args.includes("--effort") && revCmd.args.includes("medium"));
+
+  assert.throws(() => buildCommand({
+    remote: "http://127.0.0.1:4090", prompt: "p", effort: "high",
+  }), /remote incompatibile con effort/);
+
+  assert.throws(() => buildCommand({ prompt: "p", approvalsReviewer: "invalid" }), /non valido/);
+});
+
 console.log("codex-gate: tutti i collaudi superati con successo");

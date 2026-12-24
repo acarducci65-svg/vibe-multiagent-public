@@ -169,13 +169,17 @@ function verificaComando(avvia, nome, args, cwd, messaggi) {
 function inventarioCodex(versione) {
   if (!versione || confrontaSemver(versione, VERSIONI_MINIME.codex) < 0) return null;
   const strutturato = ["--json", "--output-schema", "-o"];
+  const v0180 = confrontaSemver(versione, "0.180.0") >= 0;
   return {
     versione,
     locale: {
-      exec: [...strutturato, "--skip-git-repo-check", "--thread-source", "--worktree", "--ephemeral", "--approve-for-me"],
+      exec: [
+        ...strutturato, "--skip-git-repo-check", "--thread-source", "--worktree", "--ephemeral", "--approve-for-me",
+        ...(v0180 ? ["--effort", "--approvals-reviewer"] : []),
+      ],
       resume: [...strutturato, "--skip-git-repo-check"],
       fork: [...strutturato, "--thread-source", "--worktree", "--ephemeral"],
-      review: ["--json", "-o", "--uncommitted", "--base", "--commit"],
+      review: ["--json", "-o", "--uncommitted", "--base", "--commit", ...(v0180 ? ["--effort"] : [])],
     },
     remoto: { exec: ["--remote", "--json", "-o"], resume: ["--remote", "--json", "-o"] },
     cloud: confrontaSemver(versione, "0.175.0") >= 0
@@ -224,6 +228,27 @@ function verificaResumeClaude(claude) {
   };
 }
 
+function verificaHeadlessClaude(claude) {
+  if (!claude?.versione) return null;
+  if (confrontaSemver(claude.versione, "2.1.353") < 0) {
+    return {
+      stato: "WARN",
+      versione: claude.versione,
+      consigliata: "2.1.354",
+      messaggio: `Claude ${claude.versione} < 2.1.353: --fallback-model in stream-json può fallire in alcuni scenari; consigliata >= 2.1.354.`,
+    };
+  }
+  if (confrontaSemver(claude.versione, "2.1.353") === 0) {
+    return {
+      stato: "WARN",
+      versione: claude.versione,
+      consigliata: "2.1.354",
+      messaggio: "Claude 2.1.353 ha una regressione nota su --json-schema in -p: aggiorna a >= 2.1.354.",
+    };
+  }
+  return null;
+}
+
 export function eseguiPreflight({
   radice = process.cwd(),
   env = process.env,
@@ -252,6 +277,7 @@ export function eseguiPreflight({
     cli, authClaude, authAgy, pluginClaude, capacitaCodex: inventarioCodex(codex.versione),
     credenzialiClaude: verificaCredenziali(env, authClaude?.loginExpiresAt, now),
     avvisoResumeClaude: verificaResumeClaude(claude),
+    avvisoClaudeHeadless: verificaHeadlessClaude(claude),
     workspace: controllaWorkspace(radice, env),
   };
 }
@@ -272,6 +298,9 @@ export function eseguiCliPreflight(args, opzioni) {
   }
   if (report.avvisoResumeClaude) {
     righe.push(`Resume Claude ${report.avvisoResumeClaude.stato} — ${report.avvisoResumeClaude.messaggio}`);
+  }
+  if (report.avvisoClaudeHeadless) {
+    righe.push(`Headless Claude ${report.avvisoClaudeHeadless.stato} — ${report.avvisoClaudeHeadless.messaggio}`);
   }
   for (const [nome, esito] of [["Auth Claude", report.authClaude], ["Auth AGY", report.authAgy], ["Plugin Claude", report.pluginClaude]]) {
     if (esito) righe.push(`${nome} ${esito.stato} — ${esito.messaggio}`);

@@ -30,6 +30,14 @@ try {
   assert.equal(iniziale.authClaude, null);
   assert.equal(iniziale.avvisoResumeClaude?.stato, "WARN");
   assert.match(iniziale.avvisoResumeClaude?.messaggio, /2\.1\.349/);
+  assert.equal(iniziale.avvisoClaudeHeadless?.stato, "WARN");
+  assert.match(iniziale.avvisoClaudeHeadless?.messaggio, /2\.1\.353/);
+
+  const v353 = eseguiPreflight({ ...options, leggiVersione: cli => ({ claude: "2.1.353", codex: "0.180.0", agy: "1.5.32" })[cli] });
+  assert.equal(v353.avvisoClaudeHeadless?.stato, "WARN");
+  assert.match(v353.avvisoClaudeHeadless?.messaggio, /--json-schema/);
+  assert.ok(v353.capacitaCodex?.locale?.exec?.includes("--effort"));
+  assert.ok(v353.capacitaCodex?.locale?.exec?.includes("--approvals-reviewer"));
   assert.equal(iniziale.cli.find(({ nome }) => nome === "agy").minima, "1.5.24");
   assert.equal(iniziale.authAgy, null);
   assert.equal(iniziale.capacitaCodex, null);

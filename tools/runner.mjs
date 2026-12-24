@@ -324,7 +324,7 @@ export const LIVELLI_EFFORT = Object.freeze(["low", "medium", "high", "xhigh", "
 
 /** Flag provider opzionali e adattatori che li supportano. */
 const SUPPORTO_FLAG = Object.freeze({
-  effort: ["--effort", ["claude", "agy"]],
+  effort: ["--effort", ["claude", "agy", "codex"]],
   maxBudgetUsd: ["--max-budget-usd", ["claude"]],
   fallbackModel: ["--fallback-model", ["claude"]],
   schemaFile: ["--json-schema/--output-schema", ["claude", "agy", "codex"]],
@@ -668,7 +668,7 @@ const USO = [
   "Uso: node runner.mjs --task <ID> [--coord <DIR>] [--worktree <PATH>] [--dispatch-id <ID>]",
   "     [--profile read-only|workspace-write] [--timeout-ms <MS>] [--prompt-file <FILE>]",
   "     [--agent claude|codex|agy] [--model <MODELLO>] [--resume [SESSION_ID]] [--director-override]",
-  "     [--effort low|medium|high|xhigh|max] (claude, agy) [--max-budget-usd <NUM>] [--fallback-model <MODELLO>] (claude)",
+  "     [--effort low|medium|high|xhigh|max] (claude, agy, codex) [--max-budget-usd <NUM>] [--fallback-model <MODELLO>] (claude)",
   "     [--json-schema|--output-schema <FILE>] (claude, agy: contenuto JSON; codex: percorso)",
   "     [--print-timeout <DURATA>] (agy) [--ephemeral] [--thread-source <SOURCE>] (codex)",
   "     [--skip-task-check] (salta il controllo pre-lancio su .coord/tasks/<ID>.md)",

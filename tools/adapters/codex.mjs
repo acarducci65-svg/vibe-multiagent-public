@@ -114,12 +114,16 @@ function argomentiReview(review, prompt) {
 export function buildCommand({
   prompt = "", profile = "workspace-write", model, resumeId, nativeCli = false,
   cwd, outputSchema, outputLastMessage, threadSource, review, ephemeral = false,
-  fork = false, approveForMe = false, remote, remoteAuthTokenEnv,
+  fork = false, approveForMe = false, remote, remoteAuthTokenEnv, effort, approvalsReviewer,
 }) {
+  if (approvalsReviewer !== undefined && !["user", "auto-review", "auto_review"].includes(approvalsReviewer)) {
+    throw new Error(`--approvals-reviewer non valido: ${approvalsReviewer}`);
+  }
   if (remote) {
-    // Codex CLI 0.171.0 accepts a subset of exec options for remote turns.
+    // Codex CLI 0.171.0+ accepts a subset of exec options for remote turns.
     const incompatibile = Object.entries({
       outputSchema, ephemeral, threadSource, approveForMe, fork, review: review !== undefined,
+      effort, approvalsReviewer,
     }).find(([, enabled]) => enabled);
     if (incompatibile) {
       throw new Error(`--remote incompatibile con ${incompatibile[0]}`);
@@ -152,6 +156,8 @@ export function buildCommand({
     args.push("--sandbox", reviewArgs ? "read-only" : mappaSandboxCodex(profile));
   }
   if (model) args.push("--model", model);
+  if (effort) args.push("--effort", effort);
+  if (approvalsReviewer) args.push("--approvals-reviewer", approvalsReviewer);
   if (!remote && cwd && fuoriDaGit(cwd)) args.push("--skip-git-repo-check");
   if (outputSchema) args.push("--output-schema", outputSchema);
   if (outputLastMessage) args.push("-o", outputLastMessage);

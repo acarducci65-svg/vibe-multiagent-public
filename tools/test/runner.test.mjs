@@ -403,7 +403,7 @@ assert.throws(() => analizzaArgomenti(argv("--effort")), ErroreArgomenti);
 for (const budget of ["0", "-1", "abc", "1e3"]) {
   assert.throws(() => analizzaArgomenti(argv("--max-budget-usd", budget)), ErroreArgomenti, `budget ${budget}`);
 }
-assert.throws(() => analizzaArgomenti(argv("--agent", "codex", "--effort", "low")), /--effort non è supportato da --agent codex/);
+assert.equal(analizzaArgomenti(argv("--agent", "codex", "--effort", "low")).provider.effort, "low");
 assert.throws(() => analizzaArgomenti(argv("--agent", "agy", "--max-budget-usd", "1")), /non è supportato/);
 assert.throws(() => analizzaArgomenti(argv("--agent", "claude", "--ephemeral")), /--ephemeral non è supportato/);
 assert.throws(() => analizzaArgomenti(argv("--agent", "codex", "--print-timeout", "5m")), /--print-timeout non è supportato/);
