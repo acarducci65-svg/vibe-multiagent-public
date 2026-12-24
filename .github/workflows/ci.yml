@@ -5,6 +5,9 @@ on:
     branches: [ main, master ]
   pull_request:
     branches: [ main, master ]
+  workflow_dispatch:
+  schedule:
+    - cron: '0 6 * * 1'
 
 permissions:
   contents: read
@@ -21,15 +24,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest, macos-latest ]
+        os: [ ubuntu-latest, windows-latest ]
         node-version: [ 18.x, 20.x, 22.x, 24.x ]
-        exclude:
-          - os: macos-latest
-            node-version: 18.x
-          - os: macos-latest
-            node-version: 20.x
-          - os: macos-latest
-            node-version: 22.x
 
     steps:
       - name: Checkout repository
@@ -39,6 +35,23 @@ jobs:
         uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node-version }}
+
+      - name: Esegui suite di collaudo unitario
+        run: npm test
+
+  test-macos:
+    if: github.event_name == 'workflow_dispatch' || github.event_name == 'schedule'
+    name: Collaudo macOS (Node 24.x)
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Configura ambiente Node.js 24.x
+        uses: actions/setup-node@v6
+        with:
+          node-version: 24.x
 
       - name: Esegui suite di collaudo unitario
         run: npm test
